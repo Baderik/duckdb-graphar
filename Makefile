@@ -32,6 +32,18 @@ ARROW_CLONED = $(ARROW_DIR)/.cloned
 ARROW_BUILT = $(ARROW_DIR)/.built
 ARROW_INSTALLED = $(ARROW_DIR)/.installed
 
+AWS_SDK_VERSION ?= 1.11.935
+AWS_SDK_REP = https://github.com/aws/aws-sdk-cpp.git
+AWS_SDK_DIR = $(THIRD_PARTY_DIR)/aws-sdk-cpp
+AWS_SDK_SRC_DIR = $(AWS_SDK_DIR)/src
+AWS_CRT_SRC_DIR = $(AWS_SDK_SRC_DIR)/crt/aws-crt-cpp
+AWS_CRT_DEPS_DIR = $(AWS_CRT_SRC_DIR)/crt
+AWS_SDK_CLONED = $(AWS_SDK_DIR)/.cloned-$(AWS_SDK_VERSION)
+
+ifeq ($(shell uname -s),Darwin)
+AWS_SDK_CMAKE_FLAGS = -DUSE_S2N=OFF
+endif
+
 GRAPHAR_REP=https://github.com/lithium-tech/incubator-graphar.git
 GRAPHAR_COMMIT=8a4c3c9633b5e130812c5cb79171beebdcc4ad42
 GRAPHAR_DIR=$(THIRD_PARTY_DIR)/graphar
@@ -41,6 +53,17 @@ GRAPHAR_BUILD_DIR=$(GRAPHAR_SRC_DIR)/cpp/build
 GRAPHAR_CLONED = $(GRAPHAR_DIR)/.cloned
 GRAPHAR_BUILT = $(GRAPHAR_DIR)/.built
 GRAPHAR_INSTALLED = $(GRAPHAR_DIR)/.installed
+
+# DuckDB version to force only for an explicit `make release`. `make` with no
+# target (also a release build, via all: release) and `make debug` are left
+# untouched so DuckDB's CMake reports its own git-derived version (dev<N>).
+#
+# `?=` keeps a user-provided value: e.g. `make release OVERRIDE_GIT_DESCRIBE=v1.5.0`
+# pins v1.5.0, while the default pins v2.0.0. MAKECMDGOALS is empty for `make`
+# (no goal) and "release" only for an explicit `make release`.
+ifeq ($(filter release,$(MAKECMDGOALS)),release)
+OVERRIDE_GIT_DESCRIBE ?= v2.0.0
+endif
 
 ARROW_ROOT=$(ARROW_INSTALL_DIR)
 GRAPHAR_ROOT=$(GRAPHAR_INSTALL_DIR)
@@ -133,7 +156,17 @@ $(ARROW_CLONED):
 	git clone --branch apache-arrow-$(ARROW_VERSION) ${ARROW_REP} $(ARROW_SRC_DIR)
 	@touch $(ARROW_CLONED)
 
-$(ARROW_BUILT): $(ARROW_CLONED) $(BOOST_INSTALLED)
+$(AWS_SDK_CLONED):
+	@echo "Fetch AWS SDK source $(AWS_SDK_VERSION) for Arrow FetchContent"
+	mkdir -p $(AWS_SDK_DIR)
+	rm -rf $(AWS_SDK_SRC_DIR)
+	git clone --depth 1 --branch $(AWS_SDK_VERSION) \
+		--recurse-submodules --shallow-submodules \
+		$(AWS_SDK_REP) $(AWS_SDK_SRC_DIR)
+	rm -f $(AWS_SDK_DIR)/.cloned-*
+	touch $(AWS_SDK_CLONED)
+
+$(ARROW_BUILT): $(ARROW_CLONED) $(BOOST_INSTALLED) $(AWS_SDK_CLONED)
 	@echo "Build Apache Arrow"
 	rm -rf $(ARROW_BUILD_DIR)
 	mkdir -p $(ARROW_BUILD_DIR)
@@ -166,6 +199,22 @@ $(ARROW_BUILT): $(ARROW_CLONED) $(BOOST_INSTALLED)
 		-DARROW_GANDIVA=OFF \
 		-DARROW_TESTING=OFF \
 		-DCMAKE_INSTALL_PREFIX=$(ARROW_INSTALL_DIR) \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-C-COMMON=$(AWS_CRT_DEPS_DIR)/aws-c-common \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-LC=$(AWS_CRT_DEPS_DIR)/aws-lc \
+		-DFETCHCONTENT_SOURCE_DIR_S2N-TLS=$(AWS_CRT_DEPS_DIR)/s2n \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-CHECKSUMS=$(AWS_CRT_DEPS_DIR)/aws-checksums \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-C-CAL=$(AWS_CRT_DEPS_DIR)/aws-c-cal \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-C-IO=$(AWS_CRT_DEPS_DIR)/aws-c-io \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-C-EVENT-STREAM=$(AWS_CRT_DEPS_DIR)/aws-c-event-stream \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-C-SDKUTILS=$(AWS_CRT_DEPS_DIR)/aws-c-sdkutils \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-C-COMPRESSION=$(AWS_CRT_DEPS_DIR)/aws-c-compression \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-C-HTTP=$(AWS_CRT_DEPS_DIR)/aws-c-http \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-C-MQTT=$(AWS_CRT_DEPS_DIR)/aws-c-mqtt \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-C-AUTH=$(AWS_CRT_DEPS_DIR)/aws-c-auth \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-C-S3=$(AWS_CRT_DEPS_DIR)/aws-c-s3 \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-CRT-CPP=$(AWS_CRT_SRC_DIR) \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-SDK-CPP=$(AWS_SDK_SRC_DIR) \
+		$(AWS_SDK_CMAKE_FLAGS) \
 		-DARROW_DEPENDENCY_SOURCE=BUNDLED \
 		-DARROW_DEPENDENCY_USE_SHARED=OFF \
 		-G Ninja
@@ -283,7 +332,9 @@ configure_ci: $(THIRD_PARTY_CMAKE)
 release: $(THIRD_PARTY_CMAKE) $(EXTENSION_CONFIG_STEP)
 	mkdir -p build/release
 	@test -f build/release/CMakeCache.txt || cmake $(GENERATOR) $(BUILD_FLAGS) $(EXT_RELEASE_FLAGS) $(VCPKG_MANIFEST_FLAGS) -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20 -S $(DUCKDB_SRCDIR) -B build/release
-	cmake -S $(DUCKDB_SRCDIR) -B build/release -DCMAKE_CXX_STANDARD=20
+	# Re-run cmake passing the pinned DuckDB version so a prior `make` (which built
+	# this dir without forcing a version) does not leave a stale cached version.
+	cmake -S $(DUCKDB_SRCDIR) -B build/release -DCMAKE_CXX_STANDARD=20 -DOVERRIDE_GIT_DESCRIBE="$(OVERRIDE_GIT_DESCRIBE)"
 	cmake --build build/release --config Release
 
 debug: $(THIRD_PARTY_CMAKE) $(EXTENSION_CONFIG_STEP)
