@@ -38,7 +38,7 @@ static bool IsGraphArScan(const LogicalOperator& op) {
         return false;
     }
     const auto& get = op.Cast<LogicalGet>();
-    return get.function.name == "read_edges" || get.function.name == "read_vertices";
+    return get.function.GetName() == "read_edges" || get.function.GetName() == "read_vertices";
 }
 
 static pair<ColumnBinding, ColumnBinding> GetReplaceBinding(const JoinCondition& condition, const idx_t vertex_table) {
@@ -158,7 +158,7 @@ static void useColumnsInOperator(const LogicalOperator& op, using_col_set& used_
 
 static bool checkVertexTable(const LogicalOperator& op, using_col_set& used_columns) {
     const auto& get = op.Cast<LogicalGet>();
-    if (get.function.name != "read_vertices") {
+    if (get.function.GetName() != "read_vertices") {
         return false;
     }
     const auto t_idx = get.table_index.index;
@@ -169,7 +169,7 @@ static bool checkVertexTable(const LogicalOperator& op, using_col_set& used_colu
     if (it->second.size() > 1) {
         return false;
     }
-    if (it->second.size() && get.names[*(it->second.begin())] != "_graphArVertexIndex") {
+    if (it->second.size() && get.names[*(it->second.begin())].GetIdentifierName() != "_graphArVertexIndex") {
         return false;
     }
     return true;
@@ -394,7 +394,7 @@ static bool HasGraphArScan(LogicalOperator& op) {
     // DUCKDB_GRAPHAR_LOG_TRACE("HasGraphArScan " + op.GetName());
     if (op.type == LogicalOperatorType::LOGICAL_GET) {
         auto& get = op.Cast<LogicalGet>();
-        return get.function.name == "read_edges" || get.function.name == "read_vertices";
+        return get.function.GetName() == "read_edges" || get.function.GetName() == "read_vertices";
     }
     for (auto& child : op.children) {
         if (HasGraphArScan(*child)) {

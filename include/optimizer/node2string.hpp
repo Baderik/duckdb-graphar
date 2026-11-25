@@ -376,10 +376,10 @@ std::string GetGraphArFunctionName(const LogicalOperator& op) {
         return "";
     }
     const auto& get = op.Cast<LogicalGet>();
-    if (get.function.name != "read_edges" && get.function.name != "read_vertices") {
+    if (get.function.GetName() != "read_edges" && get.function.GetName() != "read_vertices") {
         return "";
     }
-    return get.function.name.GetIdentifierName();
+    return get.function.GetName().GetIdentifierName();
 }
 
 std::string node_str(unique_ptr<LogicalOperator>& op, const int i, const int depth) {
