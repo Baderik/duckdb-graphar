@@ -244,6 +244,7 @@ public:
     const vector<std::string>& GetFlattenPropTypes() const { return flatten_prop_types; }
     const std::shared_ptr<graphar::GraphInfo>& GetGraphInfo() const { return graph_info; }
     const std::unordered_map<std::string, ColumnStats>& GetStatsMap() const { return stats_map; }
+    const TypeInfoPtr& GetTypeInfo() const { return type_info; }
 
     virtual std::string GetTableName() const { return table_name_; }
     void SetTableName(std::string table_name) { this->table_name_ = std::move(table_name); }

@@ -187,12 +187,12 @@ std::string GetInfoComparisonJoin(LogicalComparisonJoin& op) {
     result += "Conditions: " +
               GetStringL<duckdb::JoinCondition>(op.conditions,
                                                 [](const auto& cond) {
-                                                    // if (!cond.IsComparison()) {
+                                                    if (!cond.IsComparison()) {
                                                     return GetStringE(cond.JoinExpressionReference());
-                                                    // }
-                                                    // return GetStringE(cond.LeftReference()) + " " +
-                                                    //        ExpressionTypeToOperator(cond.GetComparisonType()) + " " +
-                                                    //        GetStringE(cond.RightReference());
+                                                    }
+                                                    return GetStringE(cond.LeftReference()) + " " +
+                                                           ExpressionTypeToOperator(cond.GetComparisonType()) + " " +
+                                                           GetStringE(cond.RightReference());
                                                 }) +
               '\n';
 
@@ -237,6 +237,8 @@ std::string GetInfoLogicalGet(LogicalGet& op) {
     result += "Projections input: " +
               GetStringL<idx_t>(op.projected_input, [](const auto& el) { return std::to_string(el); }) + '\n';
 
+    result += "Column Ids: " +
+            GetStringL<ColumnIndex>(op.GetColumnIds(), [](const auto& el) { return el.HasPrimaryIndex() ? to_string(el.GetPrimaryIndex()) : el.GetFieldName(); }) + '\n';
     return result;
 }
 
@@ -324,16 +326,16 @@ std::string GetInfoLogical(LogicalOperator& op) {
             result += GetInfoLogicalGet(get);
             break;
         }
+        case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
+            // auto& join = op.Cast<LogicalJoin>();
+            // result += GetInfoLogicalJoin(join) + '\n';
+            auto& comp_join = op.Cast<LogicalComparisonJoin>();
+            result += GetInfoComparisonJoin(comp_join);
+            break;
+        }
         case LogicalOperatorType::LOGICAL_JOIN: {
             auto& join = op.Cast<LogicalJoin>();
             result += GetInfoLogicalJoin(join);
-            break;
-        }
-        case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
-            auto& join = op.Cast<LogicalJoin>();
-            result += GetInfoLogicalJoin(join) + '\n';
-            auto& comp_join = op.Cast<LogicalComparisonJoin>();
-            result += GetInfoComparisonJoin(comp_join);
             break;
         }
         case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
