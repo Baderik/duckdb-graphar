@@ -1,0 +1,131 @@
+require duckdb_graphar
+
+statement ok
+SET autoinstall_known_extensions=1;
+
+statement ok
+SET autoload_known_extensions=1;
+
+statement ok
+LOAD parquet;
+
+# =============================================================================
+# read_vertices_v2 — multifile reader (parquet_scan + injected GraphAr reader)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Single-chunk graph (snap-musae-github): basics
+# -----------------------------------------------------------------------------
+query I
+SELECT COUNT(*) FROM read_vertices_v2('{WORKING_DIRECTORY}/data/snap-musae-github/graphar/Git.graph.yaml', type='Person');
+----
+37700
+
+# Column order: property groups in YAML order, then the vertex index column.
+query IIIIII
+SELECT * FROM read_vertices_v2('{WORKING_DIRECTORY}/data/snap-musae-github/graphar/Git.graph.yaml', type='Person') WHERE _graphArVertexIndex=0;
+----
+0
+Eiryyy
+false
+0
+0
+0
+
+query I
+SELECT id FROM read_vertices_v2('{WORKING_DIRECTORY}/data/snap-musae-github/graphar/Git.graph.yaml', type='Person') LIMIT 3;
+----
+0
+1
+2
+
+query I
+SELECT name FROM read_vertices_v2('{WORKING_DIRECTORY}/data/snap-musae-github/graphar/Git.graph.yaml', type='Person') WHERE _graphArVertexIndex=1;
+----
+shawflying
+
+query I
+SELECT id FROM read_vertices_v2('{WORKING_DIRECTORY}/data/snap-musae-github/graphar/Git.graph.yaml', type='Person') WHERE _graphArVertexIndex=4;
+----
+4
+
+query I
+SELECT COUNT(*) FROM read_vertices_v2('{WORKING_DIRECTORY}/data/snap-musae-github/graphar/Git.graph.yaml', type='Person') WHERE id IS NOT NULL;
+----
+37700
+
+query I
+SELECT COUNT(*) FROM read_vertices_v2('{WORKING_DIRECTORY}/data/snap-musae-github/graphar/Git.graph.yaml', type='Person') WHERE _graphArVertexIndex >= 3776;
+----
+33924
+
+# -----------------------------------------------------------------------------
+# Concurrency regression: several pipelines scanning v2 at once used to race
+# FinishFile against an in-flight Scan (INTERNAL Error: index 0 within vector
+# of size 0). The runner executes pipelines on multiple threads.
+# -----------------------------------------------------------------------------
+statement ok
+CREATE OR REPLACE TEMP VIEW v2 AS SELECT * FROM read_vertices_v2('{WORKING_DIRECTORY}/data/snap-musae-github/graphar/Git.graph.yaml', type='Person');
+
+query II
+SELECT 'c' t, (SELECT COUNT(*) FROM v2) a
+UNION ALL SELECT 's', (SELECT SUM(id::BIGINT) FROM v2)
+UNION ALL SELECT 'i', (SELECT SUM(_graphArVertexIndex::BIGINT) FROM v2);
+----
+c	37700
+s	710626150
+i	710626150
+
+query II
+SELECT 'c' t, (SELECT COUNT(*) FROM v2) a
+UNION ALL SELECT 's', (SELECT SUM(id::BIGINT) FROM v2)
+UNION ALL SELECT 'i', (SELECT SUM(_graphArVertexIndex::BIGINT) FROM v2);
+----
+c	37700
+s	710626150
+i	710626150
+
+query II
+SELECT 'c' t, (SELECT COUNT(*) FROM v2) a
+UNION ALL SELECT 's', (SELECT SUM(id::BIGINT) FROM v2)
+UNION ALL SELECT 'i', (SELECT SUM(_graphArVertexIndex::BIGINT) FROM v2);
+----
+c	37700
+s	710626150
+i	710626150
+
+# -----------------------------------------------------------------------------
+# Multichunk graph: 60 vertex chunks of 64 rows (3789 vertices) — exercises the
+# per-chunk claim path across many files
+# -----------------------------------------------------------------------------
+statement ok
+CREATE OR REPLACE TEMP VIEW v2m AS SELECT * FROM read_vertices_v2('{WORKING_DIRECTORY}/data/snap-musae-github-multichunk/graphar/GitMultichunk.graph.yaml', type='Person');
+
+query I
+SELECT COUNT(*) FROM v2m;
+----
+3789
+
+query I
+SELECT COUNT(*) FROM v2m WHERE id IS NOT NULL;
+----
+3789
+
+# The last (60th) chunk [3776, 3789) has 13 vertices
+query I
+SELECT COUNT(*) FROM v2m WHERE _graphArVertexIndex >= 3776;
+----
+13
+
+# Rows straddling the first chunk boundary (63 | 64)
+query I
+SELECT COUNT(*) FROM v2m WHERE _graphArVertexIndex IN [63, 64];
+----
+2
+
+query I
+SELECT COUNT(*) FROM (SELECT 'c' t, (SELECT COUNT(*) FROM v2m) a
+UNION ALL SELECT 's', (SELECT SUM(_graphArVertexIndex::BIGINT) FROM v2m)
+UNION ALL SELECT 'i', (SELECT SUM(_graphArVertexIndex::BIGINT) FROM v2m));
+----
+3
