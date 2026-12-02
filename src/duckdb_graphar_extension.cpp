@@ -4,6 +4,7 @@
 
 #include "functions/table/degree.hpp"
 #include "functions/table/graphar_info.hpp"
+#include "functions/table/read_vertices_v2.hpp"
 #include "functions/table/read_edges.hpp"
 #include "functions/table/read_hop.hpp"
 #include "functions/table/read_hop_filtered.hpp"
@@ -119,6 +120,7 @@ static void LoadInternal(ExtensionLoader& loader) {
     loader.RegisterFunction(finalize_s3_function);
 
     ReadVertices::Register(loader);
+    ReadVerticesV2::Register(loader);
     ReadEdges::Register(loader);
     Degree::Register(loader);
     TwoHop::Register(loader);
