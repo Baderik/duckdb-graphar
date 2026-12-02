@@ -461,7 +461,6 @@ void ReadVerticesV2::GraphArVertexFileReader::OpenChunk(ClientContext &context) 
     }
 
     auto next = make_shared_ptr<ScanSession>();
-    next->con = make_uniq<Connection>(*context.db);
     next->streams.resize(info->groups.size());
     group_query_columns.assign(info->groups.size(), {});
 
@@ -480,24 +479,15 @@ void ReadVerticesV2::GraphArVertexFileReader::OpenChunk(ClientContext &context) 
             group_query_columns[g].push_back(p);
         }
         if (first) {
-            // nothing projected from this group — still read one tiny column
-            // to keep row alignment cheap (parquet only reads that column);
-            // the alignment column is never referenced in the output
-            idx_t first_prop_pos = DConstants::INVALID_INDEX;
-            for (idx_t p = 0; p < column_source.size() - 1; p++) {
-                if (column_source[p] == g) {
-                    first_prop_pos = p;
-                    break;
-                }
-            }
-            sql += SqlQuoteIdentifier(first_prop_pos != DConstants::INVALID_INDEX
-                                          ? columns[first_prop_pos].name.GetIdentifierName()
-                                          : "_graphArVertexIndex");
-            group_query_columns[g].push_back(first_prop_pos != DConstants::INVALID_INDEX ? first_prop_pos
-                                                                                        : column_source.size() - 1);
-            first = false;
+            // no column of this property group is projected — its parquet file
+            // is not read at all. Row alignment never depends on it: GraphAr
+            // guarantees all group files of a chunk hold the same vertex rows
+            continue;
         }
         sql += " FROM read_parquet('" + StringUtil::Replace(info->GetChunkPath(g, chunk_idx), "'", "''") + "')";
+        if (!next->con) {
+            next->con = make_uniq<Connection>(*context.db);
+        }
         auto res = next->con->Query(sql);
         if (res->HasError()) {
             throw IOException("read_parquet failed for '%s': %s", info->GetChunkPath(g, chunk_idx),
@@ -567,8 +557,12 @@ AsyncResult ReadVerticesV2::GraphArVertexFileReader::Scan(ClientContext &context
     }
     const idx_t n = MinValue<idx_t>(STANDARD_VECTOR_SIZE, ss.rows_total - ss.offset);
 
-    // ensure every group's stream has n rows buffered
+    // ensure every ACTIVE group's stream has n rows buffered — groups without
+    // projected columns are not opened at all
     for (idx_t g = 0; g < ss.streams.size(); g++) {
+        if (group_query_columns[g].empty()) {
+            continue;
+        }
         EnsureRows(context, g, n);
     }
 
@@ -639,8 +633,10 @@ AsyncResult ReadVerticesV2::GraphArVertexFileReader::Scan(ClientContext &context
     }
     chunk.SetCardinality(n);
     ss.offset += n;
-    for (auto &st : ss.streams) {
-        st.consumed += n;
+    for (idx_t g = 0; g < ss.streams.size(); g++) {
+        if (!group_query_columns[g].empty()) {
+            ss.streams[g].consumed += n;
+        }
     }
     // apply pushed-down filters (the mapper assigned them to us — we own them)
     if (filters && filters->HasFilters()) {
