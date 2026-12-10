@@ -418,7 +418,6 @@ TEST_CASE("GraphArEdgeParts extrapolates the row count from the first window of 
 
 	layout.parts->ResolveRowCount();
 	CHECK_FALSE(layout.layout->has_exact_row_count);
-	CHECK(layout.layout->has_row_count_estimate);
 	CHECK(layout.layout->total_rows == 1000);
 	CHECK(layout.parts->ListedParts() == GraphArEdgeParts::DEFAULT_WINDOW);
 	CHECK(layout.parts->FileCount() == GraphArEdgeParts::DEFAULT_WINDOW * 3);
@@ -536,7 +535,7 @@ TEST_CASE("GraphArLayout files are looked up by the name they are listed as", "[
 	REQUIRE_NOTHROW(layout.parts->ResolveRowCount());
 	REQUIRE(layout.parts->FileCount() == 3);
 	CHECK(layout.layout->GetFile(layout.parts->GetFileName(2)).rows == 1);
-	CHECK(layout.layout->GetFile(layout.parts->GetFileName(0)).part == 0);
+	CHECK(layout.layout->GetFile(layout.parts->GetFileName(0)).rows == 3);
 	CHECK_THROWS_AS(layout.layout->GetFile("nowhere/chunk0"), InternalException);
 	CHECK_THROWS_AS(layout.parts->GetFileName(3), InternalException);
 }

@@ -1,9 +1,7 @@
 #include "functions/table/read_edges_v2.hpp"
 
 #include "duckdb/common/exception.hpp"
-
 #include "utils/func.hpp"
-
 
 namespace duckdb {
 
@@ -11,11 +9,11 @@ using namespace graphar_yaml;
 
 namespace {
 
-const GraphArFunctionSpec EDGES_SPEC {ReadEdgesV2::FUNCTION_NAME, {"src", "type", "dst"}, ReadEdgesV2::Load};
+const GraphArFunctionSpec EDGES_SPEC{ReadEdgesV2::FUNCTION_NAME, {"src", "type", "dst"}, ReadEdgesV2::Load};
 
 struct AdjListEntry {
     bool ordered = false;
-    string aligned_by; // "src" | "dst"
+    string aligned_by;  // "src" | "dst"
     string prefix;
     string file_type;
 
@@ -27,7 +25,7 @@ struct AdjListEntry {
 
 //! items of the top-level "adj_lists:" block. Item openers ("- aligned_by: ..")
 //! sit at item indent; their remaining keys one level deeper
-vector<AdjListEntry> ParseAdjLists(const vector<YLine> &lines) {
+vector<AdjListEntry> ParseAdjLists(const vector<YLine>& lines) {
     vector<AdjListEntry> result;
     const auto block = FindKey(lines, "adj_lists");
     if (!block.IsValid() || lines[block.GetIndex()].indent != 0) {
@@ -35,7 +33,7 @@ vector<AdjListEntry> ParseAdjLists(const vector<YLine> &lines) {
     }
     int item_indent = -1;
     for (idx_t i = block.GetIndex() + 1; i < lines.size() && lines[i].indent > 0; i++) {
-        const auto &l = lines[i];
+        const auto& l = lines[i];
         if (item_indent < 0) {
             item_indent = l.indent;
         }
@@ -45,7 +43,7 @@ vector<AdjListEntry> ParseAdjLists(const vector<YLine> &lines) {
         if (result.empty()) {
             continue;
         }
-        auto &cur = result.back();
+        auto& cur = result.back();
         if (l.key == "ordered") {
             cur.ordered = StringUtil::CIEquals(l.val, "true");
         } else if (l.key == "aligned_by") {
@@ -59,7 +57,7 @@ vector<AdjListEntry> ParseAdjLists(const vector<YLine> &lines) {
     return result;
 }
 
-idx_t ParseSize(const vector<YLine> &lines, const char *key, const string &path) {
+idx_t ParseSize(const vector<YLine>& lines, const char* key, const string& path) {
     const auto val = TopLevelValue(lines, key);
     if (val.empty()) {
         throw IOException("edge info missing %s: %s", key, path);
@@ -71,13 +69,13 @@ idx_t ParseSize(const vector<YLine> &lines, const char *key, const string &path)
     return size;
 }
 
-} // namespace
+}  // namespace
 
-shared_ptr<GraphArLayout> ReadEdgesV2::Load(GraphArScanState &state) {
-    const auto &src_type = state.GetOption("src");
-    const auto &edge_type = state.GetOption("type");
-    const auto &dst_type = state.GetOption("dst");
-    auto &fs = FileSystem::GetFileSystem(*state.context);
+shared_ptr<GraphArLayout> ReadEdgesV2::Load(GraphArScanState& state) {
+    const auto& src_type = state.GetOption("src");
+    const auto& edge_type = state.GetOption("type");
+    const auto& dst_type = state.GetOption("dst");
+    auto& fs = FileSystem::GetFileSystem(*state.context);
 
     // ---- graph.yaml: find the edge yaml for the requested triple ----------
     const auto graph_lines = ParseLines(ReadTextFile(fs, state.gar_path, "graph info"));
@@ -86,7 +84,7 @@ shared_ptr<GraphArLayout> ReadEdgesV2::Load(GraphArScanState &state) {
     string edge_yaml_path;
     vector<YLine> elines;
     string probe_error;
-    for (const auto &entry : TopLevelList(graph_lines, "edges")) {
+    for (const auto& entry : TopLevelList(graph_lines, "edges")) {
         const auto candidate = JoinPath(graph_dir, entry);
         // try-read, not FileExists: one request per candidate instead of a
         // HEAD + GET pair, and the failure text is kept for the final error
@@ -112,8 +110,7 @@ shared_ptr<GraphArLayout> ReadEdgesV2::Load(GraphArScanState &state) {
     }
     if (edge_yaml_path.empty()) {
         if (probe_error.empty()) {
-            throw BinderException("No edges %s-[%s]->%s in graph '%s'", src_type, edge_type, dst_type,
-                                  state.gar_path);
+            throw BinderException("No edges %s-[%s]->%s in graph '%s'", src_type, edge_type, dst_type, state.gar_path);
         }
         throw IOException("Failed to read the edge info files of graph '%s' (last probe: %s)", state.gar_path,
                           probe_error);
@@ -132,10 +129,10 @@ shared_ptr<GraphArLayout> ReadEdgesV2::Load(GraphArScanState &state) {
     if (pg_line.IsValid() && elines[pg_line.GetIndex()].indent == 0) {
         groups = ParsePropertyGroups(elines, pg_line.GetIndex());
     }
-    for (const auto &g : groups) {
+    for (const auto& g : groups) {
         if (g.file_type != "parquet") {
-            throw NotImplementedException("%s supports parquet property groups only (group '%s' is %s)",
-                                          FUNCTION_NAME, g.prefix, g.file_type);
+            throw NotImplementedException("%s supports parquet property groups only (group '%s' is %s)", FUNCTION_NAME,
+                                          g.prefix, g.file_type);
         }
         if (g.prefix.empty()) {
             throw IOException("edge property group without prefix: %s", edge_yaml_path);
@@ -151,8 +148,8 @@ shared_ptr<GraphArLayout> ReadEdgesV2::Load(GraphArScanState &state) {
         throw IOException("edge info has no adjacency list: %s", edge_yaml_path);
     }
     vector<GraphArEdgeLocation> locations;
-    for (const auto *preferred : {"ordered_by_source", "unordered_by_source", "ordered_by_dest", "unordered_by_dest"}) {
-        for (const auto &a : adj_lists) {
+    for (const auto* preferred : {"ordered_by_source", "unordered_by_source", "ordered_by_dest", "unordered_by_dest"}) {
+        for (const auto& a : adj_lists) {
             if (a.TypeName() != preferred) {
                 continue;
             }
@@ -167,7 +164,7 @@ shared_ptr<GraphArLayout> ReadEdgesV2::Load(GraphArScanState &state) {
             location.adj_dir =
                 JoinPath(JoinPath(graph_dir, edge_prefix), a.prefix.empty() ? a.TypeName() + "/" : a.prefix);
             location.group_dirs.push_back(JoinPath(location.adj_dir, "adj_list"));
-            for (const auto &g : groups) {
+            for (const auto& g : groups) {
                 location.group_dirs.push_back(JoinPath(location.adj_dir, g.prefix));
             }
             location.chunk_size = chunk_size;
@@ -185,7 +182,7 @@ shared_ptr<GraphArLayout> ReadEdgesV2::Load(GraphArScanState &state) {
     layout->columns.push_back({"_graphArSrcIndex", LogicalType::BIGINT, 0});
     layout->columns.push_back({"_graphArDstIndex", LogicalType::BIGINT, 0});
     for (idx_t g = 0; g < groups.size(); g++) {
-        for (const auto &prop : groups[g].props) {
+        for (const auto& prop : groups[g].props) {
             layout->columns.push_back({prop.name, GraphArFunctions::graphArT2duckT(prop.type_name), g + 1});
         }
     }
@@ -200,12 +197,10 @@ shared_ptr<GraphArLayout> ReadEdgesV2::Load(GraphArScanState &state) {
     return layout;
 }
 
-unique_ptr<MultiFileReader> ReadEdgesV2::CreateReader(const BoundTableFunction &) {
+unique_ptr<MultiFileReader> ReadEdgesV2::CreateReader(const BoundTableFunction&) {
     return make_uniq<GraphArMultiFileReader>(EDGES_SPEC);
 }
 
-void ReadEdgesV2::Register(ExtensionLoader &loader) {
-    RegisterGraphArScan(loader, EDGES_SPEC, CreateReader);
-}
+void ReadEdgesV2::Register(ExtensionLoader& loader) { RegisterGraphArScan(loader, EDGES_SPEC, CreateReader); }
 
-} // namespace duckdb
+}  // namespace duckdb

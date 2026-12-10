@@ -27,12 +27,12 @@ namespace duckdb {
 
 class ReadEdgesV2 {
 public:
-    static constexpr const char *FUNCTION_NAME = "read_edges_v2";
+    static constexpr const char* FUNCTION_NAME = "read_edges_v2";
 
     //! graph yaml + src/type/dst -> composite-file layout
-    static shared_ptr<GraphArLayout> Load(GraphArScanState &state);
-    static unique_ptr<MultiFileReader> CreateReader(const BoundTableFunction &table);
-    static void Register(ExtensionLoader &loader);
+    static shared_ptr<GraphArLayout> Load(GraphArScanState& state);
+    static unique_ptr<MultiFileReader> CreateReader(const BoundTableFunction& table);
+    static void Register(ExtensionLoader& loader);
 };
 
-} // namespace duckdb
+}  // namespace duckdb

@@ -1,7 +1,6 @@
 #include "functions/table/read_vertices_v2.hpp"
 
 #include "duckdb/common/exception.hpp"
-
 #include "utils/func.hpp"
 
 namespace duckdb {
@@ -10,13 +9,13 @@ using namespace graphar_yaml;
 
 namespace {
 
-const GraphArFunctionSpec VERTICES_SPEC {ReadVerticesV2::FUNCTION_NAME, {"type"}, ReadVerticesV2::Load};
+const GraphArFunctionSpec VERTICES_SPEC{ReadVerticesV2::FUNCTION_NAME, {"type"}, ReadVerticesV2::Load};
 
-} // namespace
+}  // namespace
 
-shared_ptr<GraphArLayout> ReadVerticesV2::Load(GraphArScanState &state) {
-    const auto &vertex_type = state.GetOption("type");
-    auto &fs = FileSystem::GetFileSystem(*state.context);
+shared_ptr<GraphArLayout> ReadVerticesV2::Load(GraphArScanState& state) {
+    const auto& vertex_type = state.GetOption("type");
+    auto& fs = FileSystem::GetFileSystem(*state.context);
 
     // ---- graph.yaml: find the vertex yaml for the requested type ----------
     const auto graph_lines = ParseLines(ReadTextFile(fs, state.gar_path, "graph info"));
@@ -25,7 +24,7 @@ shared_ptr<GraphArLayout> ReadVerticesV2::Load(GraphArScanState &state) {
     string vertex_yaml_path;
     vector<YLine> vlines;
     string probe_error;
-    for (const auto &entry : TopLevelList(graph_lines, "vertices")) {
+    for (const auto& entry : TopLevelList(graph_lines, "vertices")) {
         const auto candidate = JoinPath(graph_dir, entry);
         // try-read, not FileExists: one request per candidate instead of a
         // HEAD + GET pair, and the failure text is kept for the final error
@@ -76,10 +75,10 @@ shared_ptr<GraphArLayout> ReadVerticesV2::Load(GraphArScanState &state) {
     if (groups.empty()) {
         throw BinderException("Vertex type '%s' has no property groups", vertex_type);
     }
-    for (const auto &g : groups) {
+    for (const auto& g : groups) {
         if (!g.file_type.empty() && g.file_type != "parquet") {
-            throw NotImplementedException("%s supports parquet property groups only (group '%s' is %s)",
-                                          FUNCTION_NAME, g.prefix, g.file_type);
+            throw NotImplementedException("%s supports parquet property groups only (group '%s' is %s)", FUNCTION_NAME,
+                                          g.prefix, g.file_type);
         }
     }
 
@@ -93,7 +92,7 @@ shared_ptr<GraphArLayout> ReadVerticesV2::Load(GraphArScanState &state) {
     // read_vertices), then property groups in YAML order
     layout->columns.push_back({"_graphArVertexIndex", LogicalType::BIGINT, DConstants::INVALID_INDEX});
     for (idx_t g = 0; g < groups.size(); g++) {
-        for (const auto &prop : groups[g].props) {
+        for (const auto& prop : groups[g].props) {
             layout->columns.push_back({prop.name, GraphArFunctions::graphArT2duckT(prop.type_name), g});
         }
     }
@@ -102,7 +101,7 @@ shared_ptr<GraphArLayout> ReadVerticesV2::Load(GraphArScanState &state) {
     for (idx_t i = 0; i < chunk_count; i++) {
         GraphArLayout::File file;
         file.group_paths.reserve(groups.size());
-        for (const auto &g : groups) {
+        for (const auto& g : groups) {
             file.group_paths.push_back(JoinPath(JoinPath(vertex_dir, g.prefix), "chunk" + std::to_string(i)));
         }
         file.rows = MinValue<idx_t>(chunk_size, layout->total_rows - i * chunk_size);
@@ -112,12 +111,10 @@ shared_ptr<GraphArLayout> ReadVerticesV2::Load(GraphArScanState &state) {
     return layout;
 }
 
-unique_ptr<MultiFileReader> ReadVerticesV2::CreateReader(const BoundTableFunction &) {
+unique_ptr<MultiFileReader> ReadVerticesV2::CreateReader(const BoundTableFunction&) {
     return make_uniq<GraphArMultiFileReader>(VERTICES_SPEC);
 }
 
-void ReadVerticesV2::Register(ExtensionLoader &loader) {
-    RegisterGraphArScan(loader, VERTICES_SPEC, CreateReader);
-}
+void ReadVerticesV2::Register(ExtensionLoader& loader) { RegisterGraphArScan(loader, VERTICES_SPEC, CreateReader); }
 
-} // namespace duckdb
+}  // namespace duckdb

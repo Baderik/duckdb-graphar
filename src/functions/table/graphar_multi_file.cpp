@@ -9,10 +9,8 @@
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
-
 #include "parquet_multi_file_info.hpp"
 #include "parquet_reader.hpp"
-
 #include "utils/vid_filter.hpp"
 
 #include <algorithm>
@@ -29,9 +27,9 @@ namespace duckdb {
 //===--------------------------------------------------------------------===//
 namespace graphar_yaml {
 
-vector<YLine> ParseLines(const string &text) {
+vector<YLine> ParseLines(const string& text) {
     vector<YLine> out;
-    for (const auto &raw : StringUtil::Split(text, "\n")) {
+    for (const auto& raw : StringUtil::Split(text, "\n")) {
         if (StringUtil::StartsWith(raw, "#")) {
             continue;
         }
@@ -67,7 +65,7 @@ vector<YLine> ParseLines(const string &text) {
     return out;
 }
 
-optional_idx FindKey(const vector<YLine> &lines, const string &key, idx_t from) {
+optional_idx FindKey(const vector<YLine>& lines, const string& key, idx_t from) {
     for (idx_t i = from; i < lines.size(); i++) {
         if (lines[i].key == key) {
             return i;
@@ -76,8 +74,8 @@ optional_idx FindKey(const vector<YLine> &lines, const string &key, idx_t from) 
     return optional_idx();
 }
 
-string TopLevelValue(const vector<YLine> &lines, const string &key) {
-    for (const auto &l : lines) {
+string TopLevelValue(const vector<YLine>& lines, const string& key) {
+    for (const auto& l : lines) {
         if (l.indent == 0 && l.key == key) {
             return l.val;
         }
@@ -85,10 +83,10 @@ string TopLevelValue(const vector<YLine> &lines, const string &key) {
     return string();
 }
 
-vector<GarPropertyGroup> ParsePropertyGroups(const vector<YLine> &lines, idx_t pg_line) {
+vector<GarPropertyGroup> ParsePropertyGroups(const vector<YLine>& lines, idx_t pg_line) {
     vector<GarPropertyGroup> result;
     const int pg_indent = lines[pg_line].indent;
-    const int item_indent = pg_indent + 2; // "- file_type" items
+    const int item_indent = pg_indent + 2;  // "- file_type" items
     GarPropertyGroup current;
     bool have_group = false;
     bool in_props = false;
@@ -113,9 +111,9 @@ vector<GarPropertyGroup> ParsePropertyGroups(const vector<YLine> &lines, idx_t p
     };
 
     for (idx_t i = pg_line + 1; i < lines.size(); i++) {
-        const auto &l = lines[i];
+        const auto& l = lines[i];
         if (l.indent <= pg_indent) {
-            break; // end of the property_groups block
+            break;  // end of the property_groups block
         }
         if (l.indent == item_indent && l.key == "file_type") {
             // new group begins
@@ -149,7 +147,7 @@ vector<GarPropertyGroup> ParsePropertyGroups(const vector<YLine> &lines, idx_t p
     return result;
 }
 
-vector<string> TopLevelList(const vector<YLine> &lines, const string &key) {
+vector<string> TopLevelList(const vector<YLine>& lines, const string& key) {
     vector<string> result;
     for (idx_t i = 0; i < lines.size(); i++) {
         if (lines[i].indent != 0 || lines[i].key != key) {
@@ -165,11 +163,11 @@ vector<string> TopLevelList(const vector<YLine> &lines, const string &key) {
     return result;
 }
 
-string ReadTextFile(FileSystem &fs, const string &path, const char *what) {
+string ReadTextFile(FileSystem& fs, const string& path, const char* what) {
     unique_ptr<FileHandle> handle;
     try {
         handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
-    } catch (std::exception &e) {
+    } catch (std::exception& e) {
         // surface the underlying error (missing s3 config, auth failure, ...)
         throw IOException("Failed to open %s: %s (%s)", what, path, e.what());
     }
@@ -197,11 +195,11 @@ string ReadTextFile(FileSystem &fs, const string &path, const char *what) {
 
 //! like ReadTextFile but returns false instead of throwing when the file
 //! cannot be opened; the error text goes to *error for the caller to report
-bool TryReadTextFile(FileSystem &fs, const string &path, string &out, string *error) {
+bool TryReadTextFile(FileSystem& fs, const string& path, string& out, string* error) {
     try {
         out = ReadTextFile(fs, path, "info file");
         return true;
-    } catch (IOException &e) {
+    } catch (IOException& e) {
         if (error) {
             *error = e.what();
         }
@@ -209,11 +207,11 @@ bool TryReadTextFile(FileSystem &fs, const string &path, string &out, string *er
     }
 }
 
-idx_t ReadCountFile(FileSystem &fs, const string &path, const char *what) {
+idx_t ReadCountFile(FileSystem& fs, const string& path, const char* what) {
     unique_ptr<FileHandle> handle;
     try {
         handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
-    } catch (std::exception &e) {
+    } catch (std::exception& e) {
         throw IOException("Failed to open %s: %s (%s)", what, path, e.what());
     }
     // GraphAr writes the counter as a raw little-endian int64 (8 bytes); some
@@ -233,7 +231,7 @@ idx_t ReadCountFile(FileSystem &fs, const string &path, const char *what) {
     return std::stoull(text);
 }
 
-string JoinPath(const string &a, const string &b) {
+string JoinPath(const string& a, const string& b) {
     if (a.empty()) {
         return b;
     }
@@ -246,19 +244,19 @@ string JoinPath(const string &a, const string &b) {
     return b.front() == '/' ? a + b : a + "/" + b;
 }
 
-string DirName(const string &path) {
+string DirName(const string& path) {
     const auto slash = path.find_last_of('/');
     return slash == string::npos ? string() : path.substr(0, slash);
 }
 
-} // namespace graphar_yaml
+}  // namespace graphar_yaml
 
 namespace {
 
 //! Runs work(i) for every i in [0, count) on up to `max_threads` threads that
 //! take turns at the items, on the calling thread when one is enough. Returns
 //! once all of them finished; the first exception met is rethrown.
-void RunInParallel(idx_t count, idx_t max_threads, const std::function<void(idx_t)> &work) {
+void RunInParallel(idx_t count, idx_t max_threads, const std::function<void(idx_t)>& work) {
     const auto thread_count = MinValue(count, MaxValue<idx_t>(max_threads, 1));
     if (thread_count <= 1) {
         for (idx_t i = 0; i < count; i++) {
@@ -287,13 +285,13 @@ void RunInParallel(idx_t count, idx_t max_threads, const std::function<void(idx_
         // no thread left to start: what is left runs on the calling thread
     }
     run(0);
-    for (auto &thread : threads) {
+    for (auto& thread : threads) {
         thread.join();
     }
     for (; started < thread_count; started++) {
         run(started);
     }
-    for (auto &error : errors) {
+    for (auto& error : errors) {
         if (error) {
             std::rethrow_exception(error);
         }
@@ -303,7 +301,7 @@ void RunInParallel(idx_t count, idx_t max_threads, const std::function<void(idx_
 //! The offsets of the vertices of a vertex part in an ordered adjacency list:
 //! how many edges of the part lie in front of each vertex's edges, and the
 //! part's edge count at the end. Empty when they cannot be read.
-vector<int64_t> ReadVertexOffsets(ClientContext &context, const ParquetOptions &options, const string &path) {
+vector<int64_t> ReadVertexOffsets(ClientContext& context, const ParquetOptions& options, const string& path) {
     try {
         auto reader = make_shared_ptr<ParquetReader>(context, OpenFileInfo(path), options);
         reader->column_ids.push_back(MultiFileLocalColumnId(0));
@@ -343,7 +341,7 @@ vector<int64_t> ReadVertexOffsets(ClientContext &context, const ParquetOptions &
             }
         }
         return offsets;
-    } catch (InterruptException &) {
+    } catch (InterruptException&) {
         throw;
     } catch (...) {
         // unreadable: the caller reads the part whole
@@ -353,23 +351,23 @@ vector<int64_t> ReadVertexOffsets(ClientContext &context, const ParquetOptions &
 
 //! The vertices the filters name in `column` (id =, IN, OR of equalities);
 //! empty when they name none there
-vector<int64_t> VerticesNamedBy(ClientContext &context, const vector<unique_ptr<Expression>> &filters,
-                                const string &column) {
+vector<int64_t> VerticesNamedBy(ClientContext& context, const vector<unique_ptr<Expression>>& filters,
+                                const string& column) {
     // the extraction takes the filters it looks at away: it gets copies
     vector<unique_ptr<Expression>> probes;
     probes.reserve(filters.size());
-    for (const auto &filter : filters) {
+    for (const auto& filter : filters) {
         probes.push_back(filter->Copy());
     }
     const auto extracted = ExtractVidFilterPushdown(
-        context, probes, [&column](const string &name, const Value &) { return name == column; });
+        context, probes, [&column](const string& name, const Value&) { return name == column; });
     if (!extracted.consumed || extracted.matched_column != column) {
         return {};
     }
     return vector<int64_t>(extracted.vids.begin(), extracted.vids.end());
 }
 
-} // namespace
+}  // namespace
 
 //===--------------------------------------------------------------------===//
 // GraphArLayout
@@ -382,7 +380,7 @@ void GraphArLayout::AddFile(File file) {
     files[file.group_paths[0]] = std::move(file);
 }
 
-GraphArLayout::File GraphArLayout::GetFile(const string &path) const {
+GraphArLayout::File GraphArLayout::GetFile(const string& path) const {
     lock_guard<mutex> guard(files_lock);
     auto entry = files.find(path);
     if (entry == files.end()) {
@@ -412,15 +410,17 @@ void GraphArLayout::SetRowCount(idx_t rows, bool exact) {
 //===--------------------------------------------------------------------===//
 // GraphArEdgeParts
 //===--------------------------------------------------------------------===//
-GraphArEdgeParts::GraphArEdgeParts(ClientContext &context_p, GraphArLayout &layout_p, GraphArEdgeLocation location_p,
+GraphArEdgeParts::GraphArEdgeParts(ClientContext& context_p, GraphArLayout& layout_p, GraphArEdgeLocation location_p,
                                    idx_t window_p, optional<idx_t> known_vertex_count)
-    : context(context_p), fs(FileSystem::GetFileSystem(context)), layout(layout_p),
-      location(std::move(location_p)), window(MaxValue<idx_t>(window_p, 1)),
+    : context(context_p),
+      fs(FileSystem::GetFileSystem(context)),
+      layout(layout_p),
+      location(std::move(location_p)),
+      window(MaxValue<idx_t>(window_p, 1)),
       vertex_count(known_vertex_count ? *known_vertex_count : ReadVertexCount()),
-      part_count((vertex_count + location.vertex_chunk_size - 1) / location.vertex_chunk_size) {
-}
+      part_count((vertex_count + location.vertex_chunk_size - 1) / location.vertex_chunk_size) {}
 
-idx_t GraphArEdgeParts::ConfiguredWindow(ClientContext &context) {
+idx_t GraphArEdgeParts::ConfiguredWindow(ClientContext& context) {
     Value setting;
     (void)context.TryGetCurrentSetting(Identifier("graphar_edge_part_window"), setting);
     const auto window = setting.IsNull() ? DEFAULT_WINDOW : setting.GetValue<idx_t>();
@@ -456,7 +456,7 @@ string GraphArEdgeParts::GetFileName(idx_t file_idx) const {
 idx_t GraphArEdgeParts::ListedRows() const {
     lock_guard<mutex> guard(lock);
     idx_t rows = 0;
-    for (const auto &name : state.file_names) {
+    for (const auto& name : state.file_names) {
         rows += layout.GetFile(name).rows;
     }
     return rows;
@@ -491,7 +491,7 @@ void GraphArEdgeParts::ResolveRowCount() {
     });
 }
 
-void GraphArEdgeParts::RestrictToVertices(const vector<int64_t> &vids) {
+void GraphArEdgeParts::RestrictToVertices(const vector<int64_t>& vids) {
     State next;
     next.restricted = true;
     // ids outside the vertex count have no edges
@@ -510,7 +510,7 @@ void GraphArEdgeParts::RestrictToVertices(const vector<int64_t> &vids) {
             next.wanted_parts.push_back(part);
             next.wanted_ranges.emplace_back();
         }
-        auto &ranges = next.wanted_ranges.back();
+        auto& ranges = next.wanted_ranges.back();
         if (!ranges.empty() && ranges.back().second + 1 == vid) {
             ranges.back().second = vid;
         } else {
@@ -522,7 +522,7 @@ void GraphArEdgeParts::RestrictToVertices(const vector<int64_t> &vids) {
     state = std::move(next);
 }
 
-bool GraphArEdgeParts::ListWindow(State &state) {
+bool GraphArEdgeParts::ListWindow(State& state) {
     // a resolver lists the vertex parts in a row: every one of them, or just
     // the wanted ones
     const auto sequence_size = state.restricted ? static_cast<idx_t>(state.wanted_parts.size()) : part_count;
@@ -563,15 +563,15 @@ bool GraphArEdgeParts::ListWindow(State &state) {
     return true;
 }
 
-void GraphArEdgeParts::AddPartFiles(State &state, idx_t part, idx_t edge_count,
-                                    const std::optional<vector<ChunkRange>> &chunks) {
+void GraphArEdgeParts::AddPartFiles(State& state, idx_t part, idx_t edge_count,
+                                    const std::optional<vector<ChunkRange>>& chunks) {
     const auto chunk_count = (edge_count + location.chunk_size - 1) / location.chunk_size;
     const auto add = [&](idx_t chunk) {
         GraphArLayout::File file;
         file.group_paths.reserve(layout.group_count);
         file.rows = MinValue(location.chunk_size, edge_count - chunk * location.chunk_size);
         const auto chunk_name = "part" + std::to_string(part) + "/chunk" + std::to_string(chunk);
-        for (const auto &group_dir : location.group_dirs) {
+        for (const auto& group_dir : location.group_dirs) {
             file.group_paths.push_back(graphar_yaml::JoinPath(group_dir, chunk_name));
         }
         state.file_names.push_back(file.group_paths[0]);
@@ -583,7 +583,7 @@ void GraphArEdgeParts::AddPartFiles(State &state, idx_t part, idx_t edge_count,
         }
     } else {
         // a range past the part's chunks would mean offsets that do not fit its counter
-        for (const auto &range : *chunks) {
+        for (const auto& range : *chunks) {
             for (idx_t chunk = range.first; chunk < chunk_count && chunk <= range.second; chunk++) {
                 add(chunk);
             }
@@ -593,9 +593,8 @@ void GraphArEdgeParts::AddPartFiles(State &state, idx_t part, idx_t edge_count,
     state.listed_edges += edge_count;
 }
 
-std::optional<vector<GraphArEdgeParts::ChunkRange>>
-GraphArEdgeParts::ChunksOfVertices(idx_t part, idx_t edge_count, const vector<VertexRange> &ranges,
-                                    const vector<int64_t> &offsets) const {
+std::optional<vector<GraphArEdgeParts::ChunkRange>> GraphArEdgeParts::ChunksOfVertices(
+    idx_t part, idx_t edge_count, const vector<VertexRange>& ranges, const vector<int64_t>& offsets) const {
     // one offset per vertex of the part, and the part's edge count in front of them
     const auto vertices = MinValue<idx_t>(location.vertex_chunk_size, vertex_count - part * location.vertex_chunk_size);
     if (offsets.size() != vertices + 1 || offsets.back() != static_cast<int64_t>(edge_count)) {
@@ -603,9 +602,9 @@ GraphArEdgeParts::ChunksOfVertices(idx_t part, idx_t edge_count, const vector<Ve
     }
     const auto part_begin = static_cast<int64_t>(part) * static_cast<int64_t>(location.vertex_chunk_size);
     vector<ChunkRange> chunks;
-    for (const auto &range : ranges) {
+    for (const auto& range : ranges) {
         const auto first = range.first - part_begin;
-        const auto last = range.second + 1 - part_begin; // where the edges of the next vertex start
+        const auto last = range.second + 1 - part_begin;  // where the edges of the next vertex start
         if (last >= NumericCast<int64_t>(offsets.size()) || offsets[first] > offsets[last]) {
             // the offsets do not describe these vertices
             return nullopt;
@@ -636,7 +635,7 @@ string GraphArEdgeParts::OffsetPath(idx_t part) const {
 //===--------------------------------------------------------------------===//
 shared_ptr<GraphArLayout> GraphArScanState::EnsureResolved() {
     if (!resolved) {
-        for (const auto &kw : spec->keywords) {
+        for (const auto& kw : spec->keywords) {
             if (options.find(kw) == options.end()) {
                 throw BinderException("%s requires the '%s' named parameter", spec->name, kw);
             }
@@ -646,7 +645,7 @@ shared_ptr<GraphArLayout> GraphArScanState::EnsureResolved() {
     return resolved;
 }
 
-const string &GraphArScanState::GetOption(const string &key) const {
+const string& GraphArScanState::GetOption(const string& key) const {
     auto entry = options.find(key);
     if (entry == options.end()) {
         throw BinderException("%s requires the '%s' named parameter", spec->name, key);
@@ -658,29 +657,26 @@ const string &GraphArScanState::GetOption(const string &key) const {
 // GraphArFileList
 //===--------------------------------------------------------------------===//
 GraphArFileList::GraphArFileList(shared_ptr<GraphArScanState> state_p)
-    : LazyMultiFileList(state_p->context), state(std::move(state_p)) {
-}
+    : LazyMultiFileList(state_p->context), state(std::move(state_p)) {}
 
-GraphArEdgeParts *GraphArFileList::Parts() const {
+GraphArEdgeParts* GraphArFileList::Parts() const {
     return restricted_parts ? restricted_parts.get() : state->EnsureResolved()->parts.get();
 }
 
 idx_t GraphArFileList::ListedFileCount() const {
-    const auto *parts = Parts();
+    const auto* parts = Parts();
     return parts ? parts->FileCount() : state->EnsureResolved()->FileCount();
 }
 
 string GraphArFileList::ListedFileName(idx_t file_idx) const {
-    const auto *parts = Parts();
+    const auto* parts = Parts();
     return parts ? parts->GetFileName(file_idx) : state->EnsureResolved()->GetFileName(file_idx);
 }
 
-idx_t GraphArFileList::GetTotalFileCount() const {
-    return ListedFileCount();
-}
+idx_t GraphArFileList::GetTotalFileCount() const { return ListedFileCount(); }
 
-unique_ptr<NodeStatistics> GraphArFileList::GetCardinality(ClientContext &) const {
-    auto &layout = *state->EnsureResolved();
+unique_ptr<NodeStatistics> GraphArFileList::GetCardinality(ClientContext&) const {
+    auto& layout = *state->EnsureResolved();
     if (restricted_parts) {
         // The scan reads the files this resolver lists, whatever else the edge
         // type has: their rows are what it hands to its filters. Listing them
@@ -716,16 +712,16 @@ void GraphArFileList::Restart() {
     expanded_listed_files = 0;
 }
 
-void GraphArFileList::RestrictToVertices(ClientContext &context, const GraphArEdgeLocation &location,
-                                         const vector<int64_t> &vids) {
-    auto &layout = *state->EnsureResolved();
+void GraphArFileList::RestrictToVertices(ClientContext& context, const GraphArEdgeLocation& location,
+                                         const vector<int64_t>& vids) {
+    auto& layout = *state->EnsureResolved();
     // the vertex count of the list the scan reads anyway is known already
     const bool same_list = layout.parts && layout.parts->Location().adj_dir == location.adj_dir;
     // a resolver of this list's own: the one Load created is shared by every
     // copy of the list
-    auto parts = make_shared_ptr<GraphArEdgeParts>(
-        context, layout, location, GraphArEdgeParts::ConfiguredWindow(context),
-        same_list ? optional<idx_t>(layout.parts->VertexCount()) : nullopt);
+    auto parts =
+        make_shared_ptr<GraphArEdgeParts>(context, layout, location, GraphArEdgeParts::ConfiguredWindow(context),
+                                          same_list ? optional<idx_t>(layout.parts->VertexCount()) : nullopt);
     parts->RestrictToVertices(vids);
 
     lock_guard<mutex> guard(lock);
@@ -733,7 +729,7 @@ void GraphArFileList::RestrictToVertices(ClientContext &context, const GraphArEd
     Restart();
 }
 
-void GraphArFileList::RestrictToChunks(const vector<int64_t> &vids, idx_t vertex_chunk_size) {
+void GraphArFileList::RestrictToChunks(const vector<int64_t>& vids, idx_t vertex_chunk_size) {
     lock_guard<mutex> guard(lock);
     wanted_chunks.clear();
     // chunk file i holds the vertices [i * vertex_chunk_size, (i + 1) * vertex_chunk_size)
@@ -756,7 +752,7 @@ bool GraphArFileList::ExpandNextPath() const {
     while (true) {
         if (expanded_listed_files == ListedFileCount()) {
             // everything listed is expanded: list the next vertex parts
-            auto *parts = Parts();
+            auto* parts = Parts();
             if (!parts || !parts->ListNextWindow()) {
                 return false;
             }
@@ -775,11 +771,10 @@ bool GraphArFileList::ExpandNextPath() const {
 //===--------------------------------------------------------------------===//
 // GraphArMultiFileReader
 //===--------------------------------------------------------------------===//
-GraphArMultiFileReader::GraphArMultiFileReader(const GraphArFunctionSpec &spec_p) : spec(spec_p) {
-}
+GraphArMultiFileReader::GraphArMultiFileReader(const GraphArFunctionSpec& spec_p) : spec(spec_p) {}
 
-shared_ptr<MultiFileList> GraphArMultiFileReader::CreateFileList(ClientContext &context, const vector<string> &paths,
-                                                                 const FileGlobInput &) {
+shared_ptr<MultiFileList> GraphArMultiFileReader::CreateFileList(ClientContext& context, const vector<string>& paths,
+                                                                 const FileGlobInput&) {
     if (paths.size() != 1) {
         throw BinderException("%s takes a single path to a graph info yaml", spec.name);
     }
@@ -792,10 +787,9 @@ shared_ptr<MultiFileList> GraphArMultiFileReader::CreateFileList(ClientContext &
     return make_shared_ptr<GraphArFileList>(state);
 }
 
-bool GraphArMultiFileReader::ParseOption(const Identifier &key, const Value &val, MultiFileOptions &,
-                                         ClientContext &) {
-    const auto &name = key.GetIdentifierName();
-    for (const auto &kw : spec.keywords) {
+bool GraphArMultiFileReader::ParseOption(const Identifier& key, const Value& val, MultiFileOptions&, ClientContext&) {
+    const auto& name = key.GetIdentifierName();
+    for (const auto& kw : spec.keywords) {
         if (StringUtil::CIEquals(name, kw)) {
             // omitted keywords arrive as their NULL default — EnsureResolved
             // then reports the missing parameter
@@ -805,15 +799,15 @@ bool GraphArMultiFileReader::ParseOption(const Identifier &key, const Value &val
             return true;
         }
     }
-    return false; // fall through to parquet's own options
+    return false;  // fall through to parquet's own options
 }
 
-bool GraphArMultiFileReader::Bind(MultiFileOptions &, MultiFileList &files, vector<LogicalType> &return_types,
-                                  vector<Identifier> &names, MultiFileReaderBindData &bind_data) {
+bool GraphArMultiFileReader::Bind(MultiFileOptions&, MultiFileList& files, vector<LogicalType>& return_types,
+                                  vector<Identifier>& names, MultiFileReaderBindData& bind_data) {
     auto layout = files.Cast<GraphArFileList>().state->EnsureResolved();
     // column order here MUST match the composite reader's `columns`
     vector<string> col_names;
-    for (const auto &col : layout->columns) {
+    for (const auto& col : layout->columns) {
         col_names.push_back(col.name);
         return_types.push_back(col.type);
     }
@@ -822,27 +816,25 @@ bool GraphArMultiFileReader::Bind(MultiFileOptions &, MultiFileList &files, vect
     return true;
 }
 
-void GraphArMultiFileReader::BindOptions(MultiFileOptions &options, MultiFileList &, vector<LogicalType> &,
-                                         vector<Identifier> &, MultiFileReaderBindData &) {
+void GraphArMultiFileReader::BindOptions(MultiFileOptions& options, MultiFileList&, vector<LogicalType>&,
+                                         vector<Identifier>&, MultiFileReaderBindData&) {
     options.auto_detect_hive_partitioning = false;
     options.hive_partitioning = false;
     options.union_by_name = false;
 }
 
-unique_ptr<MultiFileList> GraphArMultiFileReader::ComplexFilterPushdown(ClientContext &context,
-                                                                        MultiFileList &files,
-                                                                        const MultiFileOptions &,
-                                                                        MultiFilePushdownInfo &,
-                                                                        vector<unique_ptr<Expression>> &filters) {
-    auto &list = files.Cast<GraphArFileList>();
-    auto &layout = *list.state->EnsureResolved();
+unique_ptr<MultiFileList> GraphArMultiFileReader::ComplexFilterPushdown(ClientContext& context, MultiFileList& files,
+                                                                        const MultiFileOptions&, MultiFilePushdownInfo&,
+                                                                        vector<unique_ptr<Expression>>& filters) {
+    auto& list = files.Cast<GraphArFileList>();
+    auto& layout = *list.state->EnsureResolved();
     // The filters stay with the scan, which applies them to the rows it reads:
     // the restriction only keeps files from being read. It is taken from the
     // filters of this call alone, so a list copied from a restricted one ends
     // up restricted by its own filters - or not at all.
     // The first column is the id of the vertex a row starts at, the second the
     // id of the one it ends at.
-    const auto &columns = layout.columns;
+    const auto& columns = layout.columns;
     const bool edges = !layout.edge_lists.empty();
     auto vids = VerticesNamedBy(context, filters, columns[0].name);
     bool by_dst = false;
@@ -859,7 +851,7 @@ unique_ptr<MultiFileList> GraphArMultiFileReader::ComplexFilterPushdown(ClientCo
         return nullptr;
     }
     // the edges of a vertex are grouped by part only in a list aligned by its side
-    for (const auto &candidate : layout.edge_lists) {
+    for (const auto& candidate : layout.edge_lists) {
         if (candidate.aligned_by_dst == by_dst) {
             list.RestrictToVertices(context, candidate, vids);
             return nullptr;
@@ -869,25 +861,27 @@ unique_ptr<MultiFileList> GraphArMultiFileReader::ComplexFilterPushdown(ClientCo
     return nullptr;
 }
 
-ReaderInitializeType GraphArMultiFileReader::InitializeReader(
-    MultiFileReaderData &reader_data, const MultiFileBindData &bind_data,
-    const vector<MultiFileColumnDefinition> &global_columns, const vector<ColumnIndex> &global_column_ids,
-    optional_ptr<TableFilterSet> table_filters, ClientContext &context, MultiFileGlobalState &gstate) {
+ReaderInitializeType GraphArMultiFileReader::InitializeReader(MultiFileReaderData& reader_data,
+                                                              const MultiFileBindData& bind_data,
+                                                              const vector<MultiFileColumnDefinition>& global_columns,
+                                                              const vector<ColumnIndex>& global_column_ids,
+                                                              optional_ptr<TableFilterSet> table_filters,
+                                                              ClientContext& context, MultiFileGlobalState& gstate) {
     MultiFileReader::FinalizeBind(reader_data, bind_data.file_options, bind_data.reader_bind, global_columns,
                                   global_column_ids, context, gstate.multi_file_reader_state.get());
     return MultiFileReader::CreateMapping(context, reader_data, global_columns, global_column_ids, table_filters,
                                           gstate.file_list, bind_data.reader_bind, bind_data.virtual_columns);
 }
 
-shared_ptr<BaseFileReader> GraphArMultiFileReader::CreateReader(ClientContext &, GlobalTableFunctionState &,
-                                                                const OpenFileInfo &file, idx_t,
-                                                                const MultiFileBindData &) {
+shared_ptr<BaseFileReader> GraphArMultiFileReader::CreateReader(ClientContext&, GlobalTableFunctionState&,
+                                                                const OpenFileInfo& file, idx_t,
+                                                                const MultiFileBindData&) {
     return make_shared_ptr<GraphArCompositeFileReader>(file, state->EnsureResolved());
 }
 
-shared_ptr<BaseFileReader> GraphArMultiFileReader::CreateReader(ClientContext &, const OpenFileInfo &file,
-                                                                BaseFileReaderOptions &, const MultiFileOptions &,
-                                                                MultiFileReaderInterface &) {
+shared_ptr<BaseFileReader> GraphArMultiFileReader::CreateReader(ClientContext&, const OpenFileInfo& file,
+                                                                BaseFileReaderOptions&, const MultiFileOptions&,
+                                                                MultiFileReaderInterface&) {
     return make_shared_ptr<GraphArCompositeFileReader>(file, state->EnsureResolved());
 }
 
@@ -900,24 +894,23 @@ unique_ptr<MultiFileReader> GraphArMultiFileReader::Copy() const {
 //===--------------------------------------------------------------------===//
 // GraphArCompositeFileReader
 //===--------------------------------------------------------------------===//
-GraphArCompositeFileReader::GraphArCompositeFileReader(const OpenFileInfo &file,
-                                                       shared_ptr<GraphArLayout> layout_p)
+GraphArCompositeFileReader::GraphArCompositeFileReader(const OpenFileInfo& file, shared_ptr<GraphArLayout> layout_p)
     : BaseFileReader(file), layout(std::move(layout_p)) {
-    for (const auto &col : layout->columns) {
+    for (const auto& col : layout->columns) {
         columns.emplace_back(col.name, col.type);
         column_source.push_back(col.group);
     }
 }
 
-void GraphArCompositeFileReader::OpenSession(ClientContext &context) {
+void GraphArCompositeFileReader::OpenSession(ClientContext& context) {
     // a copy: the layout keeps growing while the scan runs
     const auto description = layout->GetFile(file.path);
-    const auto &paths = description.group_paths;
+    const auto& paths = description.group_paths;
 
     // which flattened (base) columns are projected? Virtual columns appended by
     // the framework live at positions >= column_source.size()
     vector<bool> projected(column_source.size(), false);
-    for (const auto &ci : column_indexes) {
+    for (const auto& ci : column_indexes) {
         const auto p = ci.GetPrimaryIndex();
         if (p < column_source.size()) {
             projected[p] = true;
@@ -955,15 +948,15 @@ void GraphArCompositeFileReader::OpenSession(ClientContext &context) {
     ForEachGroup(*next, active_groups, open);
 
     for (const auto g : active_groups) {
-        const auto &group_columns = group_columns_of[g];
-        auto &reader = *next->streams[g].reader;
+        const auto& group_columns = group_columns_of[g];
+        auto& reader = *next->streams[g].reader;
         // projection pushdown: the reader emits exactly the group's projected
         // columns, in flatten order. No filters are handed to it — dropping
         // rows in one group would break the row alignment between groups
         vector<LogicalType> buffer_types;
         for (idx_t q = 0; q < group_columns.size(); q++) {
             const auto p = group_columns[q];
-            const auto &name = columns[p].name.GetIdentifierName();
+            const auto& name = columns[p].name.GetIdentifierName();
             optional_idx file_col;
             for (idx_t i = 0; i < reader.columns.size() && !file_col.IsValid(); i++) {
                 if (reader.columns[i].name.GetIdentifierName() == name) {
@@ -983,7 +976,7 @@ void GraphArCompositeFileReader::OpenSession(ClientContext &context) {
             reader.column_indexes.emplace_back(file_col.GetIndex());
             buffer_types.push_back(reader.columns[file_col.GetIndex()].type);
         }
-        auto &st = next->streams[g];
+        auto& st = next->streams[g];
         st.buffer = make_uniq<DataChunk>();
         st.buffer->Initialize(context, buffer_types);
         st.gstate = make_uniq<ParquetReadGlobalState>(nullptr);
@@ -992,11 +985,11 @@ void GraphArCompositeFileReader::OpenSession(ClientContext &context) {
 
     next->rows_total = description.rows;
     next->index_base = description.index_base;
-    session = std::move(next); // publish only once every reader opened cleanly
+    session = std::move(next);  // publish only once every reader opened cleanly
 }
 
-void GraphArCompositeFileReader::ForEachGroup(ScanSession &ss, const vector<idx_t> &groups,
-                                             const std::function<void(idx_t)> &work) {
+void GraphArCompositeFileReader::ForEachGroup(ScanSession& ss, const vector<idx_t>& groups,
+                                              const std::function<void(idx_t)>& work) {
     if (!ss.parallel_groups || groups.size() <= 1) {
         for (const auto g : groups) {
             work(g);
@@ -1006,10 +999,10 @@ void GraphArCompositeFileReader::ForEachGroup(ScanSession &ss, const vector<idx_
     RunInParallel(groups.size(), GROUP_IO_THREADS, [&](idx_t i) { work(groups[i]); });
 }
 
-void GraphArCompositeFileReader::FetchBatch(ClientContext &context, ScanSession::GroupStream &st, idx_t group_idx) {
+void GraphArCompositeFileReader::FetchBatch(ClientContext& context, ScanSession::GroupStream& st, idx_t group_idx) {
     // same driving loop as parquet's read_single_parquet_file: claim the next
     // row group, run its I/O inline, decode until a non-empty batch
-    auto &reader = *st.reader;
+    auto& reader = *st.reader;
     st.consumed = 0;
     bool resuming_blocked_scan = false;
     while (true) {
@@ -1031,30 +1024,30 @@ void GraphArCompositeFileReader::FetchBatch(ClientContext &context, ScanSession:
         auto scan_result = reader.Scan(context, *st.gstate, *st.lstate, *st.buffer);
         resuming_blocked_scan = scan_result.GetResultType() == AsyncResultType::BLOCKED;
         switch (scan_result.GetResultType()) {
-        case AsyncResultType::BLOCKED:
-            // partial data stays in the buffer; the resumed scan completes it
-            scan_result.ExecuteTasksSynchronously();
-            continue;
-        case AsyncResultType::HAVE_MORE_OUTPUT:
-            if (st.buffer->size() == 0) {
+            case AsyncResultType::BLOCKED:
+                // partial data stays in the buffer; the resumed scan completes it
+                scan_result.ExecuteTasksSynchronously();
                 continue;
-            }
-            return;
-        case AsyncResultType::FINISHED:
-            st.has_row_group = false;
-            if (st.buffer->size() != 0) {
+            case AsyncResultType::HAVE_MORE_OUTPUT:
+                if (st.buffer->size() == 0) {
+                    continue;
+                }
                 return;
-            }
-            continue;
-        default:
-            throw InternalException("GraphAr: unexpected parquet scan result %s",
-                                    EnumUtil::ToChars(scan_result.GetResultType()));
+            case AsyncResultType::FINISHED:
+                st.has_row_group = false;
+                if (st.buffer->size() != 0) {
+                    return;
+                }
+                continue;
+            default:
+                throw InternalException("GraphAr: unexpected parquet scan result %s",
+                                        EnumUtil::ToChars(scan_result.GetResultType()));
         }
     }
 }
 
-bool GraphArCompositeFileReader::TryInitializeScan(ClientContext &, GlobalTableFunctionState &,
-                                                   LocalTableFunctionState &) {
+bool GraphArCompositeFileReader::TryInitializeScan(ClientContext&, GlobalTableFunctionState&,
+                                                   LocalTableFunctionState&) {
     if (exhausted.load(std::memory_order_acquire)) {
         return false;
     }
@@ -1072,12 +1065,12 @@ bool GraphArCompositeFileReader::TryInitializeScan(ClientContext &, GlobalTableF
     return true;
 }
 
-AsyncResult GraphArCompositeFileReader::Scan(ClientContext &context, GlobalTableFunctionState &,
-                                             LocalTableFunctionState &, DataChunk &chunk) {
+AsyncResult GraphArCompositeFileReader::Scan(ClientContext& context, GlobalTableFunctionState&,
+                                             LocalTableFunctionState&, DataChunk& chunk) {
     if (!session) {
         OpenSession(context);
     }
-    auto &ss = *session;
+    auto& ss = *session;
     if (ss.offset >= ss.rows_total) {
         // file exhausted — release the scan resources; this reader is never
         // scanned again (later claimants are rejected via `exhausted`)
@@ -1145,13 +1138,13 @@ AsyncResult GraphArCompositeFileReader::Scan(ClientContext &context, GlobalTable
             }
             continue;
         }
-        auto &st = ss.streams[g];
+        auto& st = ss.streams[g];
         const auto qidx = column_query_pos[flatten_pos];
         if (qidx == DConstants::INVALID_INDEX || st.consumed + n > st.buffer->size()) {
             throw InternalException("GraphAr: column/stream mismatch (group %lld, col %lld)", g, j);
         }
-        auto &src = st.buffer->data[qidx];
-        auto &dst = chunk.data[j];
+        auto& src = st.buffer->data[qidx];
+        auto& dst = chunk.data[j];
         if (src.GetType() != dst.GetType()) {
             // parquet physical type differs from the GraphAr-declared type
             Vector slice(src, st.consumed, st.consumed + n);
@@ -1178,14 +1171,14 @@ AsyncResult GraphArCompositeFileReader::Scan(ClientContext &context, GlobalTable
             throw NotImplementedException("Multi-column filters are not supported by GraphAr scans yet");
         }
         vector<unique_ptr<Expression>> filter_exprs;
-        for (auto &entry : *filters) {
+        for (auto& entry : *filters) {
             // local filter indexes are positions in the reader's scan output
             const auto scan_pos = entry.GetIndex().GetIndex();
             auto ref = make_uniq<BoundReferenceExpression>(scan_types[scan_pos], scan_pos);
             filter_exprs.push_back(entry.Filter().ToExpression(*ref));
         }
         unique_ptr<Expression> combined;
-        for (auto &e : filter_exprs) {
+        for (auto& e : filter_exprs) {
             if (!combined) {
                 combined = std::move(e);
             } else {
@@ -1211,14 +1204,11 @@ AsyncResult GraphArCompositeFileReader::Scan(ClientContext &context, GlobalTable
     return AsyncResult::FromChunk(chunk);
 }
 
-double GraphArCompositeFileReader::GetProgressInFile(ClientContext &) {
-    return !session || session->rows_total == 0 ? 1.0
-                                                : static_cast<double>(session->offset) / session->rows_total;
+double GraphArCompositeFileReader::GetProgressInFile(ClientContext&) {
+    return !session || session->rows_total == 0 ? 1.0 : static_cast<double>(session->offset) / session->rows_total;
 }
 
-string GraphArCompositeFileReader::GetReaderType() const {
-    return "graphar_composite";
-}
+string GraphArCompositeFileReader::GetReaderType() const { return "graphar_composite"; }
 
 void GraphArCompositeFileReader::AddVirtualColumn(column_t virtual_column_id) {
     // the mapper appended a local column for it right before this call
@@ -1228,11 +1218,11 @@ void GraphArCompositeFileReader::AddVirtualColumn(column_t virtual_column_id) {
 //===--------------------------------------------------------------------===//
 // Registration: clone parquet_scan, swap the reader
 //===--------------------------------------------------------------------===//
-void RegisterGraphArScan(ExtensionLoader &loader, const GraphArFunctionSpec &spec,
+void RegisterGraphArScan(ExtensionLoader& loader, const GraphArFunctionSpec& spec,
                          table_function_get_multi_file_reader_t create_reader) {
     // our extension may load before parquet (registration is alphabetical) —
     // force-load the statically linked parquet extension first
-    DuckDB db_handle(loader.GetDatabaseInstance()); // non-owning view over the instance
+    DuckDB db_handle(loader.GetDatabaseInstance());  // non-owning view over the instance
     if (ExtensionHelper::LoadExtension(db_handle, "parquet") != ExtensionLoadResult::LOADED_EXTENSION) {
         return;
     }
@@ -1240,21 +1230,21 @@ void RegisterGraphArScan(ExtensionLoader &loader, const GraphArFunctionSpec &spe
     if (!entry) {
         return;
     }
-    auto &catalog_entry = entry->Cast<TableFunctionCatalogEntry>();
-    const auto &original_set = catalog_entry.functions;
+    auto& catalog_entry = entry->Cast<TableFunctionCatalogEntry>();
+    const auto& original_set = catalog_entry.functions;
 
     // FunctionSet holds immutable functions — build a fresh set with modified copies
     TableFunctionSet new_set(spec.name);
-    for (const auto &fn : original_set.functions) {
+    for (const auto& fn : original_set.functions) {
         TableFunction copy(*fn);
         // parquet_scan signatures end with **kwargs — insert our keywords before it
-        auto &signature = copy.GetSignature();
+        auto& signature = copy.GetSignature();
         vector<FunctionParameter> params;
         params.reserve(signature.GetParameterCount() + spec.keywords.size());
         for (idx_t i = 0; i < signature.GetParameterCount(); i++) {
-            auto &param = signature.GetParameter(i);
+            auto& param = signature.GetParameter(i);
             if (param.GetKind() == FunctionParameterKind::VAR_KEYWORD) {
-                for (const auto &kw : spec.keywords) {
+                for (const auto& kw : spec.keywords) {
                     params.emplace_back(kw.c_str(), LogicalType::VARCHAR, Value(), FunctionParameterKind::KEYWORD_ONLY);
                 }
             }
@@ -1279,4 +1269,4 @@ void RegisterGraphArScan(ExtensionLoader &loader, const GraphArFunctionSpec &spe
     loader.RegisterFunction(std::move(new_set));
 }
 
-} // namespace duckdb
+}  // namespace duckdb

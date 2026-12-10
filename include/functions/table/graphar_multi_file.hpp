@@ -47,12 +47,12 @@ namespace graphar_yaml {
 struct YLine {
     int indent = 0;
     string key;
-    string val; // empty when the line opens a nested block
+    string val;  // empty when the line opens a nested block
 };
 
 struct GarProperty {
     string name;
-    string type_name; // graphar data_type string, e.g. "int32"
+    string type_name;  // graphar data_type string, e.g. "int32"
 };
 
 struct GarPropertyGroup {
@@ -61,27 +61,27 @@ struct GarPropertyGroup {
     vector<GarProperty> props;
 };
 
-vector<YLine> ParseLines(const string &text);
-optional_idx FindKey(const vector<YLine> &lines, const string &key, idx_t from = 0);
+vector<YLine> ParseLines(const string& text);
+optional_idx FindKey(const vector<YLine>& lines, const string& key, idx_t from = 0);
 //! value of a top-level (indent 0) key, empty if absent
-string TopLevelValue(const vector<YLine> &lines, const string &key);
+string TopLevelValue(const vector<YLine>& lines, const string& key);
 //! all property groups of the "property_groups:" block starting at pg_line
-vector<GarPropertyGroup> ParsePropertyGroups(const vector<YLine> &lines, idx_t pg_line);
+vector<GarPropertyGroup> ParsePropertyGroups(const vector<YLine>& lines, idx_t pg_line);
 //! list scalars directly under a top-level list key ("vertices:", "edges:")
-vector<string> TopLevelList(const vector<YLine> &lines, const string &key);
+vector<string> TopLevelList(const vector<YLine>& lines, const string& key);
 
 //! read through the instance's FileSystem, so s3:// etc. work like local paths
-string ReadTextFile(FileSystem &fs, const string &path, const char *what);
+string ReadTextFile(FileSystem& fs, const string& path, const char* what);
 //! like ReadTextFile, but false instead of a throw when the file can't be opened
-bool TryReadTextFile(FileSystem &fs, const string &path, string &out, string *error);
+bool TryReadTextFile(FileSystem& fs, const string& path, string& out, string* error);
 //! GraphAr counter files: raw little-endian int64 (or text, for hand-made data)
-idx_t ReadCountFile(FileSystem &fs, const string &path, const char *what);
+idx_t ReadCountFile(FileSystem& fs, const string& path, const char* what);
 //! join path segments with exactly one '/' between them
-string JoinPath(const string &a, const string &b);
+string JoinPath(const string& a, const string& b);
 //! directory of a file path ("" when it has none)
-string DirName(const string &path);
+string DirName(const string& path);
 
-} // namespace graphar_yaml
+}  // namespace graphar_yaml
 
 //-------------------------------------------------------------------
 // Resolved layout
@@ -128,7 +128,7 @@ struct GraphArLayout {
     //! lists one more composite file
     void AddFile(File file);
     //! copies the description of the composite file known as `path`
-    File GetFile(const string &path) const;
+    File GetFile(const string& path) const;
     //! number of composite files listed so far
     idx_t FileCount() const;
     //! path the file listed i-th is known as
@@ -187,13 +187,13 @@ public:
 
     //! Reads the vertex count of `location`'s side - one request, unless it is
     //! given
-    GraphArEdgeParts(ClientContext &context, GraphArLayout &layout, GraphArEdgeLocation location, idx_t window,
+    GraphArEdgeParts(ClientContext& context, GraphArLayout& layout, GraphArEdgeLocation location, idx_t window,
                      optional<idx_t> known_vertex_count = nullopt);
 
     //! The window to list with: the graphar_edge_part_window setting
-    static idx_t ConfiguredWindow(ClientContext &context);
+    static idx_t ConfiguredWindow(ClientContext& context);
 
-    const GraphArEdgeLocation &Location() const { return location; }
+    const GraphArEdgeLocation& Location() const { return location; }
     idx_t VertexCount() const { return vertex_count; }
     idx_t Window() const { return window; }
 
@@ -218,7 +218,7 @@ public:
     //! vertices `vids`, on the side the list is aligned by; ids outside the
     //! vertex count have no edges. The listing starts over: what the resolver
     //! listed before stays listed in the layout, it just does not refer to it.
-    void RestrictToVertices(const vector<int64_t> &vids);
+    void RestrictToVertices(const vector<int64_t>& vids);
 
 private:
     //! what was listed and what is to be, guarded by `lock`: the resolver Load
@@ -237,21 +237,20 @@ private:
     };
 
     //! lists the next window; the lock is held
-    bool ListWindow(State &state);
+    bool ListWindow(State& state);
     //! lists the chunk files of a part: all of them, or only `chunks`
-    void AddPartFiles(State &state, idx_t part, idx_t edge_count,
-                      const std::optional<vector<ChunkRange>> &chunks);
+    void AddPartFiles(State& state, idx_t part, idx_t edge_count, const std::optional<vector<ChunkRange>>& chunks);
     //! the chunks of `part` holding the edges of `ranges`; nullopt when the
     //! offsets cannot tell, then the part is read whole
-    std::optional<vector<ChunkRange>> ChunksOfVertices(idx_t part, idx_t edge_count, const vector<VertexRange> &ranges,
-                                                        const vector<int64_t> &offsets) const;
+    std::optional<vector<ChunkRange>> ChunksOfVertices(idx_t part, idx_t edge_count, const vector<VertexRange>& ranges,
+                                                       const vector<int64_t>& offsets) const;
     idx_t ReadVertexCount() const;
     string CounterPath(idx_t part) const;
     string OffsetPath(idx_t part) const;
 
-    ClientContext &context;
-    FileSystem &fs;
-    GraphArLayout &layout;
+    ClientContext& context;
+    FileSystem& fs;
+    GraphArLayout& layout;
     const GraphArEdgeLocation location;
     const idx_t window;
     const idx_t vertex_count;
@@ -266,16 +265,16 @@ struct GraphArScanState;
 
 //! What distinguishes one GraphAr scan function from another
 struct GraphArFunctionSpec {
-    const char *name;
+    const char* name;
     //! keyword parameters intercepted by our MultiFileReader (e.g. "type")
     vector<string> keywords;
-    shared_ptr<GraphArLayout> (*load)(GraphArScanState &state);
+    shared_ptr<GraphArLayout> (*load)(GraphArScanState& state);
 };
 
 //! Shared between the MultiFileReader and the file list: CreateFileList runs
 //! BEFORE ParseOption, so resolution must be lazy (iceberg does the same).
 struct GraphArScanState {
-    const GraphArFunctionSpec *spec = nullptr;
+    const GraphArFunctionSpec* spec = nullptr;
     string gar_path;
     case_insensitive_map_t<string> options;
     //! captured in CreateFileList — resolution reads info files through the
@@ -284,7 +283,7 @@ struct GraphArScanState {
     shared_ptr<GraphArLayout> resolved;
 
     shared_ptr<GraphArLayout> EnsureResolved();
-    const string &GetOption(const string &key) const;
+    const string& GetOption(const string& key) const;
 };
 
 //-------------------------------------------------------------------
@@ -292,13 +291,13 @@ struct GraphArScanState {
 //-------------------------------------------------------------------
 class GraphArCompositeFileReader : public BaseFileReader {
 public:
-    GraphArCompositeFileReader(const OpenFileInfo &file, shared_ptr<GraphArLayout> layout_p);
+    GraphArCompositeFileReader(const OpenFileInfo& file, shared_ptr<GraphArLayout> layout_p);
 
-    bool TryInitializeScan(ClientContext &context, GlobalTableFunctionState &gstate,
-                           LocalTableFunctionState &lstate) override;
-    AsyncResult Scan(ClientContext &context, GlobalTableFunctionState &global_state,
-                     LocalTableFunctionState &local_state, DataChunk &chunk) override;
-    double GetProgressInFile(ClientContext &context) override;
+    bool TryInitializeScan(ClientContext& context, GlobalTableFunctionState& gstate,
+                           LocalTableFunctionState& lstate) override;
+    AsyncResult Scan(ClientContext& context, GlobalTableFunctionState& global_state,
+                     LocalTableFunctionState& local_state, DataChunk& chunk) override;
+    double GetProgressInFile(ClientContext& context) override;
     string GetReaderType() const override;
     void AddVirtualColumn(column_t virtual_column_id) override;
 
@@ -316,7 +315,7 @@ private:
             unique_ptr<GlobalTableFunctionState> gstate;
             unique_ptr<LocalTableFunctionState> lstate;
             //! last decoded batch and how many of its rows were emitted
-            unique_ptr<DataChunk> buffer; // DataChunk is not movable
+            unique_ptr<DataChunk> buffer;  // DataChunk is not movable
             idx_t consumed = 0;
             bool has_row_group = false;
         };
@@ -329,12 +328,12 @@ private:
         bool parallel_groups = false;
     };
 
-    void OpenSession(ClientContext &context);
+    void OpenSession(ClientContext& context);
     //! runs work(g) for every group in `groups`: alongside each other when the
     //! files are on object storage, one round trip instead of one per group
-    void ForEachGroup(ScanSession &ss, const vector<idx_t> &groups, const std::function<void(idx_t)> &work);
+    void ForEachGroup(ScanSession& ss, const vector<idx_t>& groups, const std::function<void(idx_t)>& work);
     //! decode the next non-empty batch of a group into its buffer
-    void FetchBatch(ClientContext &context, ScanSession::GroupStream &st, idx_t group_idx);
+    void FetchBatch(ClientContext& context, ScanSession::GroupStream& st, idx_t group_idx);
 
     //! threads at most that read the group files of one composite file
     static constexpr idx_t GROUP_IO_THREADS = 8;
@@ -357,8 +356,8 @@ private:
     //! local ids of requested virtual columns, in append order
     vector<column_t> virtual_column_ids;
     //! one claimant per composite file — scanned by a single thread
-    std::atomic<bool> claimed {false};
-    std::atomic<bool> exhausted {false};
+    std::atomic<bool> claimed{false};
+    std::atomic<bool> exhausted{false};
 };
 
 //-------------------------------------------------------------------
@@ -376,7 +375,7 @@ public:
     //! GetAllFiles() keep their contract: the former expands as far as asked,
     //! the latter lists everything.
     idx_t GetTotalFileCount() const override;
-    unique_ptr<NodeStatistics> GetCardinality(ClientContext &context) const override;
+    unique_ptr<NodeStatistics> GetCardinality(ClientContext& context) const override;
     unique_ptr<MultiFileList> Copy() const override;
 
     //! An edge layout: from now on lists only the chunks that can hold the
@@ -384,11 +383,10 @@ public:
     //! aligned by the side the scan's filter names vertices of. A vertex id that
     //! a whole graph is scanned for costs a full read instead. The chunks come
     //! from a resolver of this list's own; copies of the list share it.
-    void RestrictToVertices(ClientContext &context, const GraphArEdgeLocation &location,
-                            const vector<int64_t> &vids);
+    void RestrictToVertices(ClientContext& context, const GraphArEdgeLocation& location, const vector<int64_t>& vids);
     //! A vertex layout: from now on lists only the chunk files holding the
     //! vertices `vids`
-    void RestrictToChunks(const vector<int64_t> &vids, idx_t vertex_chunk_size);
+    void RestrictToChunks(const vector<int64_t>& vids, idx_t vertex_chunk_size);
     //! Lists the whole layout again: for a scan whose filters name no vertices
     void ClearRestriction();
 
@@ -401,7 +399,7 @@ public:
 
 private:
     //! the resolver an edge layout lists with; null for a vertex layout
-    GraphArEdgeParts *Parts() const;
+    GraphArEdgeParts* Parts() const;
     idx_t ListedFileCount() const;
     string ListedFileName(idx_t file_idx) const;
     //! makes the list start over; the lock is held - restrictions are set
@@ -421,44 +419,44 @@ private:
 //-------------------------------------------------------------------
 class GraphArMultiFileReader : public MultiFileReader {
 public:
-    explicit GraphArMultiFileReader(const GraphArFunctionSpec &spec_p);
+    explicit GraphArMultiFileReader(const GraphArFunctionSpec& spec_p);
 
-    shared_ptr<MultiFileList> CreateFileList(ClientContext &context, const vector<string> &paths,
-                                             const FileGlobInput &glob_input) override;
+    shared_ptr<MultiFileList> CreateFileList(ClientContext& context, const vector<string>& paths,
+                                             const FileGlobInput& glob_input) override;
     //! schema comes from the GraphAr YAML, NOT from a parquet footer
-    bool Bind(MultiFileOptions &options, MultiFileList &files, vector<LogicalType> &return_types,
-              vector<Identifier> &names, MultiFileReaderBindData &bind_data) override;
-    bool ParseOption(const Identifier &key, const Value &val, MultiFileOptions &options,
-                     ClientContext &context) override;
-    void BindOptions(MultiFileOptions &options, MultiFileList &files, vector<LogicalType> &return_types,
-                     vector<Identifier> &names, MultiFileReaderBindData &bind_data) override;
+    bool Bind(MultiFileOptions& options, MultiFileList& files, vector<LogicalType>& return_types,
+              vector<Identifier>& names, MultiFileReaderBindData& bind_data) override;
+    bool ParseOption(const Identifier& key, const Value& val, MultiFileOptions& options,
+                     ClientContext& context) override;
+    void BindOptions(MultiFileOptions& options, MultiFileList& files, vector<LogicalType>& return_types,
+                     vector<Identifier>& names, MultiFileReaderBindData& bind_data) override;
     //! A filter naming vertices (id =, IN, OR of equalities) narrows the file
     //! list to the files that can hold their rows. The filters themselves stay
     //! with the scan, which applies them to the rows.
-    unique_ptr<MultiFileList> ComplexFilterPushdown(ClientContext &context, MultiFileList &files,
-                                                    const MultiFileOptions &options, MultiFilePushdownInfo &info,
-                                                    vector<unique_ptr<Expression>> &filters) override;
-    ReaderInitializeType InitializeReader(MultiFileReaderData &reader_data, const MultiFileBindData &bind_data,
-                                          const vector<MultiFileColumnDefinition> &global_columns,
-                                          const vector<ColumnIndex> &global_column_ids,
-                                          optional_ptr<TableFilterSet> table_filters, ClientContext &context,
-                                          MultiFileGlobalState &gstate) override;
-    shared_ptr<BaseFileReader> CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,
-                                            const OpenFileInfo &file, idx_t file_idx,
-                                            const MultiFileBindData &bind_data) override;
-    shared_ptr<BaseFileReader> CreateReader(ClientContext &context, const OpenFileInfo &file,
-                                            BaseFileReaderOptions &options, const MultiFileOptions &file_options,
-                                            MultiFileReaderInterface &interface) override;
+    unique_ptr<MultiFileList> ComplexFilterPushdown(ClientContext& context, MultiFileList& files,
+                                                    const MultiFileOptions& options, MultiFilePushdownInfo& info,
+                                                    vector<unique_ptr<Expression>>& filters) override;
+    ReaderInitializeType InitializeReader(MultiFileReaderData& reader_data, const MultiFileBindData& bind_data,
+                                          const vector<MultiFileColumnDefinition>& global_columns,
+                                          const vector<ColumnIndex>& global_column_ids,
+                                          optional_ptr<TableFilterSet> table_filters, ClientContext& context,
+                                          MultiFileGlobalState& gstate) override;
+    shared_ptr<BaseFileReader> CreateReader(ClientContext& context, GlobalTableFunctionState& gstate,
+                                            const OpenFileInfo& file, idx_t file_idx,
+                                            const MultiFileBindData& bind_data) override;
+    shared_ptr<BaseFileReader> CreateReader(ClientContext& context, const OpenFileInfo& file,
+                                            BaseFileReaderOptions& options, const MultiFileOptions& file_options,
+                                            MultiFileReaderInterface& interface) override;
     unique_ptr<MultiFileReader> Copy() const override;
 
 private:
-    const GraphArFunctionSpec &spec;
+    const GraphArFunctionSpec& spec;
     shared_ptr<GraphArScanState> state;
 };
 
 //! Clone parquet_scan, add spec.keywords, inject the reader factory and
 //! register it under spec.name
-void RegisterGraphArScan(ExtensionLoader &loader, const GraphArFunctionSpec &spec,
+void RegisterGraphArScan(ExtensionLoader& loader, const GraphArFunctionSpec& spec,
                          table_function_get_multi_file_reader_t create_reader);
 
-} // namespace duckdb
+}  // namespace duckdb
