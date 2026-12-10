@@ -4,6 +4,7 @@
 
 #include "functions/table/degree.hpp"
 #include "functions/table/graphar_info.hpp"
+#include "functions/table/read_edges_v2.hpp"
 #include "functions/table/read_vertices_v2.hpp"
 #include "functions/table/read_edges.hpp"
 #include "functions/table/read_hop.hpp"
@@ -98,6 +99,11 @@ static void LoadInternal(ExtensionLoader& loader) {
                               "parquet, Arrow otherwise), 'duckdb' (always DuckDB, parquet only), 'arrow' (always "
                               "Arrow).",
                               LogicalType::VARCHAR, Value("auto"));
+    config.AddExtensionOption("graphar_edge_part_window",
+                              "Number of vertex parts whose edge counters read_edges_v2 lists in one round, in "
+                              "parallel (at most 64 counters at a time). A window that covers the whole graph makes "
+                              "the row count exact; a small one reads fewer counters for short queries.",
+                              LogicalType::UBIGINT, Value::UBIGINT(GraphArEdgeParts::DEFAULT_WINDOW));
     config.AddExtensionOption("graphar_pua_sink_jsonl_file_path", "Product usage analytics JSONL spool directory.",
                               LogicalType::VARCHAR, Value(""));
     config.AddExtensionOption("graphar_pua_sink_jsonl_file_rotation_size_bytes",
@@ -121,6 +127,7 @@ static void LoadInternal(ExtensionLoader& loader) {
 
     ReadVertices::Register(loader);
     ReadVerticesV2::Register(loader);
+    ReadEdgesV2::Register(loader);
     ReadEdges::Register(loader);
     Degree::Register(loader);
     TwoHop::Register(loader);

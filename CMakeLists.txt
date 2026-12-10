@@ -100,6 +100,18 @@ elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/graphar/src")
     include_directories(${CMAKE_CURRENT_SOURCE_DIR}/third_party/graphar/src/cpp/thirdparty)
 endif()
 
+# The GraphAr multi-file scans (read_vertices_v2, read_edges_v2) drive DuckDB's
+# ParquetReader directly. Its headers (and the thrift/parquet types they pull
+# in) are scoped to that one source file so they cannot clash with Arrow's
+# parquet headers used elsewhere. All of it is DuckDB's own source tree.
+set(DUCKDB_PARQUET_INCLUDE_DIRS
+    ${DuckDB_SOURCE_DIR}/extension/parquet/include
+    ${DuckDB_SOURCE_DIR}/third_party/parquet
+    ${DuckDB_SOURCE_DIR}/third_party/thrift)
+set_source_files_properties(
+    ${EXTENSION_ROOT_DIR}/src/functions/table/graphar_multi_file.cpp
+    PROPERTIES INCLUDE_DIRECTORIES "${DUCKDB_PARQUET_INCLUDE_DIRS}")
+
 set(PROJECT_INC_DIR ${EXTENSION_ROOT_DIR}/include)
 add_subdirectory(analytics)
 
@@ -134,6 +146,13 @@ set(EXTENSION_LIBRARIES
         ${Boost_LIBRARIES}
         libuv::uv_a
         uvw::uvw)
+# graphar_multi_file.cpp drives duckdb's ParquetReader directly; the loadable
+# extension must link the parquet extension archive or the ParquetReader /
+# ParquetOptions / ParquetScanFilter symbols stay undefined (the shell and
+# unittest get them from the statically linked parquet extension)
+if(TARGET parquet_extension)
+    list(APPEND EXTENSION_LIBRARIES parquet_extension)
+endif()
 
 target_link_libraries(${EXTENSION_NAME} ${EXTENSION_LIBRARIES})
 target_link_libraries(${LOADABLE_EXTENSION_NAME} ${EXTENSION_LIBRARIES})

@@ -21,14 +21,15 @@ SELECT COUNT(*) FROM read_vertices_v2('{WORKING_DIRECTORY}/data/snap-musae-githu
 ----
 37700
 
-# Column order: property groups in YAML order, then the vertex index column.
+# Column order: the vertex index column first (same as read_vertices), then
+# property groups in YAML order.
 query IIIIII
 SELECT * FROM read_vertices_v2('{WORKING_DIRECTORY}/data/snap-musae-github/graphar/Git.graph.yaml', type='Person') WHERE _graphArVertexIndex=0;
 ----
 0
+0
 Eiryyy
 false
-0
 0
 0
 
@@ -123,9 +124,56 @@ SELECT COUNT(*) FROM v2m WHERE _graphArVertexIndex IN [63, 64];
 ----
 2
 
+# A filter on the vertex index lists only the chunk files holding those
+# vertices; the rows are the ones read_vertices returns
+query I
+SELECT COUNT(*) FROM (
+    SELECT _graphArVertexIndex, id FROM v2m WHERE _graphArVertexIndex IN (0, 63, 64, 100, 3776, 3788)
+    EXCEPT ALL
+    SELECT _graphArVertexIndex, id FROM read_vertices('{WORKING_DIRECTORY}/data/snap-musae-github-multichunk/graphar/GitMultichunk.graph.yaml', type='Person') WHERE _graphArVertexIndex IN (0, 63, 64, 100, 3776, 3788));
+----
+0
+
+query I
+SELECT COUNT(*) FROM (
+    SELECT _graphArVertexIndex, id FROM read_vertices('{WORKING_DIRECTORY}/data/snap-musae-github-multichunk/graphar/GitMultichunk.graph.yaml', type='Person') WHERE _graphArVertexIndex IN (0, 63, 64, 100, 3776, 3788)
+    EXCEPT ALL
+    SELECT _graphArVertexIndex, id FROM v2m WHERE _graphArVertexIndex IN (0, 63, 64, 100, 3776, 3788));
+----
+0
+
+query I
+SELECT COUNT(*) FROM v2m WHERE _graphArVertexIndex IN (0, 63, 64, 100, 3776, 3788);
+----
+6
+
+# nothing has that id
+query I
+SELECT COUNT(*) FROM v2m WHERE _graphArVertexIndex = 5000;
+----
+0
+
 query I
 SELECT COUNT(*) FROM (SELECT 'c' t, (SELECT COUNT(*) FROM v2m) a
 UNION ALL SELECT 's', (SELECT SUM(_graphArVertexIndex::BIGINT) FROM v2m)
 UNION ALL SELECT 'i', (SELECT SUM(_graphArVertexIndex::BIGINT) FROM v2m));
 ----
 3
+
+# A LIMIT finalizes the scan while a chunk reader is still open: the parquet_scan
+# wrapper metrics callback must not treat our reader as a TableFunctionFileReader
+statement ok
+SET threads=1;
+
+query I
+SELECT COUNT(*) FROM (SELECT id FROM v2m LIMIT 3);
+----
+3
+
+query I
+SELECT COUNT(*) FROM (SELECT * FROM v2m LIMIT 100);
+----
+100
+
+statement ok
+RESET threads;
