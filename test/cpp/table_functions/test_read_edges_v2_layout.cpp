@@ -771,7 +771,7 @@ TEST_CASE("read_edges_v2 estimates a scan by the chunks it reads", "[read_edges_
 	// reads. The more chunks a filter reaches, the more rows are estimated - and a scan
 	// of the whole graph stays at the 73 edges it has.
 	const auto scan = "FROM read_edges_v2('" + graph.Yaml() + "', src='Person', type='knows', dst='Person')";
-	const auto scan_estimate = [&](const string &condition) {
+	const auto scan_estimate = [&](const string &condition) -> idx_t {
 		const auto result = con.Query("EXPLAIN SELECT * " + scan + (condition.empty() ? "" : " WHERE " + condition));
 		REQUIRE_FALSE(result->HasError());
 		const auto plan = result->ToString();
