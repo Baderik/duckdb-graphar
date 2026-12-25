@@ -34,7 +34,6 @@ set(EXTENSION_INCLUDES
 
 add_subdirectory(analytics)
 add_subdirectory(table_functions)
-add_subdirectory(scalar_functions)
 add_subdirectory(storage)
 
 add_executable(unittest_graphar ${ALL_OBJECT_FILES})
@@ -42,13 +41,12 @@ add_executable(unittest_graphar ${ALL_OBJECT_FILES})
 target_link_libraries(unittest_graphar
     PRIVATE
         duckdb_static
-        duckdb_generated_extension_loader
-        core_functions_extension
-        parquet_extension
-        duckdb_graphar_extension
         graphar
         Catch2::Catch2WithMain
 )
+
+# Link the extensions required by the functional tests.
+duckdb_link_extensions(unittest_graphar PRIVATE core_functions parquet duckdb_graphar)
 
 target_include_directories(unittest_graphar PRIVATE
     ${DUCKDB_INCLUDES}
@@ -68,3 +66,15 @@ endif()
 # the extension root directory.
 add_test(NAME ${DUCKDB_EXTENSION_NAME}_unittest COMMAND unittest_graphar
          WORKING_DIRECTORY "${EXTENSION_ROOT_DIR}")
+
+# Pure CSR/frontier tests require neither DuckDB nor GraphAr at runtime.
+foreach(kernel_test IN ITEMS adjacency_ranges hop_frontier)
+    add_executable(graphar_${kernel_test}_test ../standalone/test_${kernel_test}.cpp)
+    target_include_directories(graphar_${kernel_test}_test PRIVATE "${EXTENSION_ROOT_DIR}/include")
+    target_compile_features(graphar_${kernel_test}_test PRIVATE cxx_std_20)
+    add_test(NAME graphar_${kernel_test}_test COMMAND graphar_${kernel_test}_test)
+endforeach()
+
+find_package(Threads REQUIRED)
+target_link_libraries(graphar_adjacency_ranges_test PRIVATE Threads::Threads Boost::headers)
+target_link_libraries(graphar_hop_frontier_test PRIVATE Threads::Threads Boost::headers)

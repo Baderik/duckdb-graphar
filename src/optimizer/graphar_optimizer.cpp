@@ -1,479 +1,185 @@
 #include "optimizer/graphar_optimizer.hpp"
 
-#include "duckdb/common/enums/logical_operator_type.hpp"
-#include "duckdb/execution/column_binding_resolver.hpp"
-#include "duckdb/planner/expression/bound_columnref_expression.hpp"
-#include "duckdb/planner/expression/bound_comparison_expression.hpp"
-#include "duckdb/planner/expression/bound_constant_expression.hpp"
-#include "duckdb/planner/expression/bound_function_expression.hpp"
-#include "duckdb/planner/expression/bound_reference_expression.hpp"
-#include "duckdb/planner/joinside.hpp"
-#include "duckdb/planner/operator/logical_aggregate.hpp"
-#include "duckdb/planner/operator/logical_comparison_join.hpp"
-#include "duckdb/planner/operator/logical_get.hpp"
-#include "duckdb/planner/operator/logical_projection.hpp"
-#include "duckdb/planner/operator/logical_cte.hpp"
-#include "duckdb/planner/operator/logical_cteref.hpp"
-#include "optimizer/node2string.hpp"
+#include "functions/table/read_edges.hpp"
+#include "functions/table/read_vertices.hpp"
 #include "utils/benchmark.hpp"
-#include "utils/global_log_manager.hpp"
+
+#include <duckdb/optimizer/column_binding_replacer.hpp>
+#include <duckdb/optimizer/optimizer.hpp>
+#include <duckdb/planner/binder.hpp>
+#include <duckdb/planner/expression/bound_columnref_expression.hpp>
+#include <duckdb/planner/operator/logical_comparison_join.hpp>
+#include <duckdb/planner/operator/logical_get.hpp>
+#include <duckdb/planner/operator/logical_projection.hpp>
 
 namespace duckdb {
 
-struct OptimizeResult {
-    bool optimized = false;
-    vector<idx_t> new_indexes;
+// Removes joins between a vertex scan and the edge endpoint that references it:
+//
+//     edges JOIN vertices ON edges._graphArSrcIndex = vertices._graphArVertexIndex
+//
+// Every endpoint of a GraphAr edge exists in the vertex table of its type and vertex indices are unique, so such a
+// join keeps every row of the edge side exactly once. It can be dropped when nothing but the index is read from the
+// vertex table: the endpoint column stands in for the index in the operators above.
+
+namespace {
+
+struct RedundantJoin {
+    idx_t vertex_child;
+    ColumnBinding vertex_binding;
 };
 
-static std::string map2str(replace_col_map& col_map) {
-    std::string ss;
-    for (auto& [key, value] : col_map) {
-        ss += key + ":" + value.ToString() + ",";
+optional_ptr<const ReadBindData> GetScanBindData(const LogicalGet& get, table_function_t scan) {
+    if (get.function.function != scan || !get.bind_data) {
+        return nullptr;
     }
-    return ss;
+    return &get.bind_data->Cast<ReadBindData>();
 }
 
-static bool IsGraphArScan(const LogicalOperator& op) {
+string GetColumnName(const LogicalGet& get, const ColumnBinding& binding) {
+    return get.GetColumnName(get.GetColumnIndex(binding)).GetIdentifierName();
+}
+
+// A vertex scan that returns every vertex of its type and nothing but its index
+optional_ptr<const ReadBindData> AsWholeVertexIndexScan(LogicalOperator& op) {
     if (op.type != LogicalOperatorType::LOGICAL_GET) {
-        return false;
+        return nullptr;
     }
-    const auto& get = op.Cast<LogicalGet>();
-    return get.function.name == "read_edges" || get.function.name == "read_vertices";
+    auto& get = op.Cast<LogicalGet>();
+    auto bind_data = GetScanBindData(get, ReadVertices::ExecuteScan);
+    if (!bind_data || get.table_filters.HasFilters() || get.extra_info.sample_options) {
+        return nullptr;
+    }
+    const auto bindings = get.GetColumnBindings();
+    if (bindings.size() != 1 || GetColumnName(get, bindings[0]) != "_graphArVertexIndex") {
+        return nullptr;
+    }
+    return bind_data;
 }
 
-static pair<ColumnBinding, ColumnBinding> GetReplaceBinding(const JoinCondition& condition, const idx_t vertex_table) {
-    if (condition.left->type != ExpressionType::BOUND_COLUMN_REF ||
-        condition.right->type != ExpressionType::BOUND_COLUMN_REF) {
-        throw InternalException("invalid join condition types");
-    }
-    auto& left = condition.left->Cast<BoundColumnRefExpression>();
-    auto& right = condition.right->Cast<BoundColumnRefExpression>();
-    if (left.binding.table_index == vertex_table) {
-        return {left.binding, right.binding};
-    } else if (right.binding.table_index == vertex_table) {
-        return {right.binding, left.binding};
-    } else {
-        throw InternalException("invalid join condition table indexes");
-    }
-}
-
-static void replaceColumnsInOperator(unique_ptr<LogicalOperator>& op, replace_col_map& replace_columns) {
-    // DUCKDB_GRAPHAR_LOG_TRACE("replaceColumnsInOperator");
-    switch (op->type) {
-        case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
-            auto& join = op->Cast<LogicalComparisonJoin>();
-            for (auto& condition : join.conditions) {
-                if (condition.left->type == ExpressionType::BOUND_COLUMN_REF) {
-                    auto& col = condition.left->Cast<BoundColumnRefExpression>();
-
-                    auto it = replace_columns.find(col.binding.ToString());
-                    while (it != replace_columns.end()) {
-                        col.binding = it->second;
-                        it = replace_columns.find(col.binding.ToString());
-                    }
-                }
-                if (condition.right->type == ExpressionType::BOUND_COLUMN_REF) {
-                    auto& col = condition.right->Cast<BoundColumnRefExpression>();
-                    auto it = replace_columns.find(col.binding.ToString());
-                    while (it != replace_columns.end()) {
-                        col.binding = it->second;
-                        it = replace_columns.find(col.binding.ToString());
-                    }
-                }
-            }
-            break;
-        }
-        default: {
-            const size_t exp_size = op->expressions.size();
-            for (size_t i = 0; i < exp_size; ++i) {
-                auto& exp = op->expressions[i];
-                if (exp == nullptr) {
-                    DUCKDB_GRAPHAR_LOG_WARN("replace exp = nullptr");
-                    continue;
-                }
-                switch (exp->type) {
-                    case (ExpressionType::BOUND_COLUMN_REF):
-                        auto& col = exp->Cast<BoundColumnRefExpression>();
-                        auto it = replace_columns.find(col.binding.ToString());
-                        while (it != replace_columns.end()) {
-                            col.binding = it->second;
-                            it = replace_columns.find(col.binding.ToString());
-                        }
-                        break;
-                }
-            }
-        }
-    }
-    // DUCKDB_GRAPHAR_LOG_TRACE("success replaceColumnsInOperator");
-}
-
-static void useColumnsInOperator(const LogicalOperator& op, using_col_set& used_columns) {
-    // DUCKDB_GRAPHAR_LOG_TRACE("useColumnsInOperator");
-    switch (op.type) {
-        case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
-            // DUCKDB_GRAPHAR_LOG_TRACE("LOGICAL_COMPARISON_JOIN");
-            const auto& join = op.Cast<LogicalComparisonJoin>();
-            // DUCKDB_GRAPHAR_LOG_TRACE("Cast");
-            for (const auto& condition : join.conditions) {
-                if (condition.left->type == ExpressionType::BOUND_COLUMN_REF) {
-                    const auto& col = condition.left->Cast<BoundColumnRefExpression>();
-
-                    used_columns[col.binding.table_index].emplace(col.binding.column_index);
-                }
-                if (condition.right->type == ExpressionType::BOUND_COLUMN_REF) {
-                    const auto& col = condition.right->Cast<BoundColumnRefExpression>();
-
-                    used_columns[col.binding.table_index].emplace(col.binding.column_index);
-                }
-            }
-            break;
-        }
-        default: {
-            // DUCKDB_GRAPHAR_LOG_TRACE("LO default");
-            const size_t exp_size = op.expressions.size();
-            // DUCKDB_GRAPHAR_LOG_TRACE("exp_size " + std::to_string(exp_size));
-            for (size_t i = 0; i < exp_size; ++i) {
-                // DUCKDB_GRAPHAR_LOG_TRACE("exp_i " + std::to_string(i) + " exp_size " + std::to_string(op.expressions.size()));
-                auto& exp = op.expressions[i];
-                // DUCKDB_GRAPHAR_LOG_TRACE("use exp " + std::to_string(exp != nullptr) + " " +
-                                        //  std::to_string(op.expressions.size()));
-                if (exp == nullptr) {
-                    DUCKDB_GRAPHAR_LOG_WARN("use exp = nullptr");
-                    continue;
-                }
-                switch (exp->type) {
-                    case (ExpressionType::BOUND_COLUMN_REF):
-                        // DUCKDB_GRAPHAR_LOG_TRACE("E BOUND_COLUMN_REF");
-                        const auto& col = exp->Cast<BoundColumnRefExpression>();
-
-                        used_columns[col.binding.table_index].emplace(col.binding.column_index);
-                        break;
-                }
-            }
-        }
-    }
-    // DUCKDB_GRAPHAR_LOG_TRACE("success useColumnsInOperator");
-}
-
-static bool checkVertexTable(const LogicalOperator& op, using_col_set& used_columns) {
-    const auto& get = op.Cast<LogicalGet>();
-    if (get.function.name != "read_vertices") {
-        return false;
-    }
-    const auto t_idx = get.table_index;
-    auto it = used_columns.find(t_idx);
-    if (it == used_columns.end()) {
-        return false; // TODO: must be true - unused vertex table so can be skipped, no?
-    }
-    if (it->second.size() > 1) {
-        return false;
-    }
-    if (it->second.size() && get.names[*(it->second.begin())] != "_graphArVertexIndex") {
-        return false;
-    }
-    return true;
-}
-
-static OptimizeResult TryOptimizeVertexEdgeJoin(unique_ptr<LogicalOperator>& op, replace_col_map& replace_columns,
-                                                using_col_set& used_columns) {
-    OptimizeResult result;
-
-    if (op->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-        return result;
-    }
-
-    auto& join = op->Cast<LogicalComparisonJoin>();
-    if (join.children.size() != 2) {
-        return result;
-    }
-    auto& left = join.children[0];
-    auto& right = join.children[1];
-
-    const auto left_name = GetGraphArFunctionName(*left);
-    const auto right_name = GetGraphArFunctionName(*right);
-
-    if (left_name.empty() || right_name.empty()) {
-        DUCKDB_GRAPHAR_LOG_DEBUG("unchanged join\n" + join.ToString());
-        return result;
-    }
-
-    if (left_name == right_name) {
-        DUCKDB_GRAPHAR_LOG_DEBUG("Found Join with 2 GraphAr Scans with equal scans");
-        return result;
-    }
-
-    bool left_vertex = (left_name == "read_vertices");
-
-    if (left_vertex) {
-        if (!checkVertexTable(*left, used_columns)) {
-            DUCKDB_GRAPHAR_LOG_DEBUG("left vertex table cannot be used");
-            return result;
-        }
-    } else {
-        if (!checkVertexTable(*right, used_columns)) {
-            DUCKDB_GRAPHAR_LOG_DEBUG("right vertex table cannot be used");
-            return result;
-        }
-    }
-
-    result.optimized = true;
-
-    DUCKDB_GRAPHAR_LOG_DEBUG("ln: " + left_name + " rn: " + right_name);
-    idx_t vertex_table;
-    if (left_name == "read_edges") {
-        auto vertex_binds = right->GetColumnBindings();
-        if (vertex_binds.size() != 1) {
-            return result;
-        }
-        vertex_table = vertex_binds[0].table_index;
-    } else {
-        auto vertex_binds = left->GetColumnBindings();
-        if (vertex_binds.size() != 1) {
-            return result;
-        }
-        vertex_table = vertex_binds[0].table_index;
-    }
-    if (join.conditions.size() != 1) {
-        return result;
-    }
-
-    auto replace = GetReplaceBinding(join.conditions[0], vertex_table);
-    replace_columns[replace.first.ToString()] = replace.second;
-
-    if (left_name == "read_edges") {
-        if (join.left_projection_map.empty()) {
-            auto left_bindings_size = left->GetColumnBindings().size();
-            for (idx_t i = 0; i < left_bindings_size; ++i) {
-                result.new_indexes.push_back(i);
-            }
-        } else {
-            for (const auto value : join.left_projection_map) {
-                result.new_indexes.push_back(value);
-            }
-        }
-        const auto right_binding = right->GetColumnBindings()[0];
-        result.new_indexes.push_back(replace_columns[right_binding.ToString()].column_index);
-        op = std::move(left);
-    } else {
-        const auto left_binding = left->GetColumnBindings()[0];
-        result.new_indexes.push_back(replace_columns[left_binding.ToString()].column_index);
-        if (join.right_projection_map.empty()) {
-            auto right_bindings_size = right->GetColumnBindings().size();
-            for (idx_t i = 0; i < right_bindings_size; ++i) {
-                result.new_indexes.push_back(i);
-            }
-        } else {
-            for (const auto value : join.right_projection_map) {
-                result.new_indexes.push_back(value);
-            }
-        }
-        op = std::move(right);
-    }
-    op->ResolveOperatorTypes();
-
-    return result;
-}
-
-static OptimizeResult OptimizeJoins(unique_ptr<LogicalOperator>& op, replace_col_map& replace_columns,
-                                    using_col_set& used_columns, int& i, int depth = 1) {
-    OptimizeResult result;
-    int cur_i = i;
-
-    if (op == nullptr) {
-        DUCKDB_GRAPHAR_LOG_WARN("op = nullptr: i=" + std::to_string(i) + " depth=" + std::to_string(depth));
-        return result;
-    }
-
-    // DUCKDB_GRAPHAR_LOG_DEBUG("open: " + node_str(op, cur_i, depth) + "\n" + op->ToString());
-    // DUCKDB_GRAPHAR_LOG_DEBUG(GetInfoLogical(*op));
-
-    useColumnsInOperator(*op, used_columns);
-    // DUCKDB_GRAPHAR_LOG_DEBUG("After use columns in operator");
-
-    bool is_join = op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
-
-    for (int child_i = 0; child_i < op->children.size(); ++child_i) {
-        ++i;
-        if (op->children[child_i]) {
-            // DUCKDB_GRAPHAR_LOG_DEBUG(node_str(op, cur_i, depth) + " go to child child_i=" + std::to_string(child_i) +
-                                    //  " " + node_str(op->children[child_i], i, depth + 1));
-            auto child_result = OptimizeJoins(op->children[child_i], replace_columns, used_columns, i, depth + 1);
-            result.optimized = result.optimized || child_result.optimized;
-
-            if (is_join && !child_result.new_indexes.empty()) {
-                auto& join = op->Cast<LogicalComparisonJoin>();
-                if (child_i == 0) {
-                    if (join.left_projection_map.empty()) {
-                        for (auto& index : child_result.new_indexes) {
-                            join.left_projection_map.push_back(index);
-                        }
-                    } else {
-                        for (auto& index : join.left_projection_map) {
-                            index = child_result.new_indexes[index];
-                        }
-                    }
-                } else {
-                    if (join.right_projection_map.empty()) {
-                        for (auto& index : child_result.new_indexes) {
-                            join.right_projection_map.push_back(index);
-                        }
-                    } else {
-                        for (auto& index : join.right_projection_map) {
-                            index = child_result.new_indexes[index];
-                        }
-                    }
-                }
-            }
-            // } else {
-            //     DUCKDB_GRAPHAR_LOG_DEBUG("child is nullptr " + node_str(op, cur_i, depth));
-        }
-    }
-    if (result.optimized) {
-        DUCKDB_GRAPHAR_LOG_DEBUG("child was optimized " + node_str(op, cur_i, depth) + ";\n" + op->ToString());
-        DUCKDB_GRAPHAR_LOG_DEBUG("LO:\n" + GetInfoLogicalOperator(*op) + '\n');
-        if (op->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-            auto& join = op->Cast<LogicalComparisonJoin>();
-            DUCKDB_GRAPHAR_LOG_DEBUG("LJ:\n" + GetInfoLogicalJoin(join));
-            DUCKDB_GRAPHAR_LOG_DEBUG("CJ:\n" + GetInfoComparisonJoin(join));
-        }
-        if (op->type == LogicalOperatorType::LOGICAL_GET) {
-            auto& get = op->Cast<LogicalGet>();
-            DUCKDB_GRAPHAR_LOG_DEBUG("LG:\n" + GetInfoLogicalGet(get));
-        }
-    }
-    auto cur_result = TryOptimizeVertexEdgeJoin(op, replace_columns, used_columns);
-    DUCKDB_GRAPHAR_LOG_DEBUG("child was optimized: " + std::to_string(result.optimized) +
-                             " cur optimized: " + std::to_string(cur_result.optimized));
-    if (cur_result.optimized || result.optimized) {
-        result.optimized = true;
-        result.new_indexes = cur_result.new_indexes;
-        DUCKDB_GRAPHAR_LOG_DEBUG("resolve " + node_str(op, cur_i, depth));
-        DUCKDB_GRAPHAR_LOG_DEBUG(GetInfoLogical(*op));
-
-        replaceColumnsInOperator(op, replace_columns);
-    }
-    // if (cur_result.optimized) {
-    //     DUCKDB_GRAPHAR_LOG_DEBUG("optimized " + node_str(op, cur_i, depth) + "curr;\n" + op->ToString());
-    // }
-    return result;
-}
-
-static void GetOperatorTree(LogicalOperator& op, std::string& result) {
-    if (!op.GetName().empty()) {
-        result += op.GetName();
-    }
-    result += "{children:";
-    result += std::to_string(op.children.size());
-    result += ",expressions:";
-    result += std::to_string(op.expressions.size());
-    result += ",types:";
-    result += std::to_string(op.types.size());
-    result += "}(";
-    bool first = true;
-    for (auto& child : op.children) {
-        if (!first) {
-            result += ", ";
-        }
-        first = false;
-        if (child) {
-            GetOperatorTree(*child, result);
-        } else {
-            result += "NULL_CHILD";
-        }
-    }
-    result += ")";
-}
-
-static bool HasGraphArScan(LogicalOperator& op) {
-    // DUCKDB_GRAPHAR_LOG_TRACE("HasGraphArScan " + op.GetName());
+// Finds the scan that produces `binding`. Only operators that neither add rows with NULLs nor create new values may
+// lie between the join and that scan.
+optional_ptr<const LogicalGet> FindSourceScan(const LogicalOperator& op, const ColumnBinding& binding) {
     if (op.type == LogicalOperatorType::LOGICAL_GET) {
-        auto& get = op.Cast<LogicalGet>();
-        return get.function.name == "read_edges" || get.function.name == "read_vertices";
+        const auto& get = op.Cast<LogicalGet>();
+        return get.table_index == binding.table_index ? &get : nullptr;
     }
-    for (auto& child : op.children) {
-        if (HasGraphArScan(*child)) {
-            return true;
+    const bool is_inner_join = op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+                               op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER;
+    if (!is_inner_join && op.type != LogicalOperatorType::LOGICAL_FILTER) {
+        return nullptr;
+    }
+    for (const auto& child : op.children) {
+        if (auto get = FindSourceScan(*child, binding)) {
+            return get;
         }
     }
-    return false;
+    return nullptr;
 }
 
-static void LoggingWalk(LogicalOperator& op, size_t &lo_i) {
-    DUCKDB_GRAPHAR_LOG_WARN("LO #" + std::to_string(lo_i) + ":\n" + GetInfoLogical(op) + '\n');
-    // if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-    //     auto& join = op.Cast<LogicalComparisonJoin>();
-    //     DUCKDB_GRAPHAR_LOG_DEBUG("LJ:\n" + GetInfoLogicalJoin(join));
-    //     DUCKDB_GRAPHAR_LOG_DEBUG("CJ:\n" + GetInfoComparisonJoin(join));
-    // }
-    // if (op.type == LogicalOperatorType::LOGICAL_GET) {
-    //     auto& get = op.Cast<LogicalGet>();
-    //     DUCKDB_GRAPHAR_LOG_DEBUG("LG:\n" + GetInfoLogicalGet(get));
-    // }
-    for (auto& child : op.children) {
-        if (child) {
-            LoggingWalk(*child, ++lo_i);
+// Whether `binding` is an edge endpoint that references the vertex table of `vertex`
+bool IsEndpointOf(const LogicalOperator& op, const ColumnBinding& binding, const ReadBindData& vertex) {
+    const auto get = FindSourceScan(op, binding);
+    if (!get) {
+        return false;
+    }
+    const auto edge = GetScanBindData(*get, ReadEdges::ExecuteScan);
+    if (!edge || edge->GetGraphInfo()->GetPrefix() != vertex.GetGraphInfo()->GetPrefix()) {
+        return false;
+    }
+    const auto& edge_info = *std::get<std::shared_ptr<graphar::EdgeInfo>>(edge->GetTypeInfo());
+    const auto& vertex_type = std::get<std::shared_ptr<graphar::VertexInfo>>(vertex.GetTypeInfo())->GetType();
+    const auto name = GetColumnName(*get, binding);
+    return (name == "_graphArSrcIndex" && edge_info.GetSrcType() == vertex_type) ||
+           (name == "_graphArDstIndex" && edge_info.GetDstType() == vertex_type);
+}
+
+optional<RedundantJoin> FindRedundantJoin(LogicalOperator& op) {
+    if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+        return {};
+    }
+    auto& join = op.Cast<LogicalComparisonJoin>();
+    if (join.join_type != JoinType::INNER || join.conditions.size() != 1) {
+        return {};
+    }
+    auto& condition = join.conditions[0];
+    if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+        condition.GetLHS().GetExpressionType() != ExpressionType::BOUND_COLUMN_REF ||
+        condition.GetRHS().GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+        return {};
+    }
+    const ColumnBinding sides[] = {condition.GetLHS().Cast<BoundColumnRefExpression>().Binding(),
+                                   condition.GetRHS().Cast<BoundColumnRefExpression>().Binding()};
+    for (idx_t vertex_child = 0; vertex_child < 2; vertex_child++) {
+        const auto vertex = AsWholeVertexIndexScan(*op.children[vertex_child]);
+        if (vertex && IsEndpointOf(*op.children[1 - vertex_child], sides[1 - vertex_child], *vertex)) {
+            return RedundantJoin{vertex_child, sides[vertex_child]};
         }
     }
+    return {};
 }
 
-static void LoggingWalk(LogicalOperator& op) { 
-    size_t lo_i = 0;
-    LoggingWalk(op, lo_i);
+// Replaces the join with a projection that has the same output layout, so that projection maps and positional
+// references above stay valid.
+void RemoveJoin(Binder& binder, unique_ptr<LogicalOperator>& root, unique_ptr<LogicalOperator>& op,
+                const RedundantJoin& redundant) {
+    op->ResolveOperatorTypes();
+    auto& join = op->Cast<LogicalComparisonJoin>();
+    // Read the endpoint binding only now: removing a join below may have replaced it
+    auto& condition = join.conditions[0];
+    ColumnBinding endpoint = condition.GetLHS().Cast<BoundColumnRefExpression>().Binding();
+    if (endpoint == redundant.vertex_binding) {
+        endpoint = condition.GetRHS().Cast<BoundColumnRefExpression>().Binding();
+    }
+
+    const auto old_bindings = op->GetColumnBindings();
+    const auto table_index = binder.GenerateTableIndex();
+    vector<unique_ptr<Expression>> expressions;
+    vector<ColumnBinding> new_bindings;
+    for (idx_t i = 0; i < old_bindings.size(); i++) {
+        const auto source = old_bindings[i] == redundant.vertex_binding ? endpoint : old_bindings[i];
+        expressions.push_back(make_uniq<BoundColumnRefExpression>(op->types[i], source));
+        new_bindings.emplace_back(table_index, ProjectionIndex(i));
+    }
+
+    auto projection = make_uniq<LogicalProjection>(table_index, std::move(expressions));
+    if (op->has_estimated_cardinality) {
+        projection->SetEstimatedCardinality(op->estimated_cardinality);
+    }
+    projection->children.push_back(std::move(op->children[1 - redundant.vertex_child]));
+    op = std::move(projection);
+
+    ColumnBindingReplacer replacer;
+    replacer.AddReplacements(old_bindings, new_bindings);
+    replacer.stop_operator = op.get();
+    replacer.VisitOperator(*root);
 }
 
-static void GraphArPreOptimize(OptimizerExtensionInput& input, unique_ptr<LogicalOperator>& plan) {
-    DUCKDB_GRAPHAR_LOG_TRACE("GraphArPreOptimize");
+bool RemoveRedundantJoins(Binder& binder, unique_ptr<LogicalOperator>& root, unique_ptr<LogicalOperator>& op) {
+    // Decide before descending: the removals below put projections between this join and the edge scan
+    const auto redundant = FindRedundantJoin(*op);
+    bool changed = false;
+    for (auto& child : op->children) {
+        changed = RemoveRedundantJoins(binder, root, child) || changed;
+    }
+    if (redundant) {
+        RemoveJoin(binder, root, op, *redundant);
+        changed = true;
+    }
+    return changed;
 }
 
-static void GraphArOptimize(OptimizerExtensionInput& input, unique_ptr<LogicalOperator>& plan) {
-    DUCKDB_GRAPHAR_LOG_TRACE("GraphArOptimize");
-
-    // После оптимизации ужеA
-
-    if (plan == nullptr) {
-        DUCKDB_GRAPHAR_LOG_WARN("plan = nullptr");
+void GraphArOptimize(OptimizerExtensionInput& input, unique_ptr<LogicalOperator>& plan) {
+    if (!GraphArSettings::use_optimize(input.context)) {
         return;
     }
-
-    const bool hasGraphArScan = HasGraphArScan(*plan);
-
-    // DUCKDB_GRAPHAR_LOG_DEBUG("after depth: " + std::to_string(GetOperatorTree(*plan)))
-    std::string tree;
-    GetOperatorTree(*plan, tree);
-    DUCKDB_GRAPHAR_LOG_WARN("after operators: " + tree);
-    DUCKDB_GRAPHAR_LOG_WARN(plan->ToString());
-
-    LoggingWalk(*plan);
-
-    bool use_optimize = GraphArSettings::use_optimize(input.context);
-
-    if (hasGraphArScan && use_optimize) {
+    if (RemoveRedundantJoins(input.optimizer.binder, plan, plan)) {
         plan->ResolveOperatorTypes();
-        int i = 0;
-        replace_col_map replace_columns;
-        using_col_set used_columns;
-
-        if (OptimizeJoins(plan, replace_columns, used_columns, i).optimized) {
-            DUCKDB_GRAPHAR_LOG_DEBUG("GraphAr Join optimization applied");
-            plan->ResolveOperatorTypes();
-            DUCKDB_GRAPHAR_LOG_DEBUG("Final plan:\n" + plan->ToString());
-            // LoggingWalk(*plan);
-            // DUCKDB_GRAPHAR_LOG_DEBUG("ReplacedMap:\n" + map2str(replace_columns));
-        }
-        DUCKDB_GRAPHAR_LOG_WARN("OPTIMIZED");
-        std::string tree;
-        GetOperatorTree(*plan, tree);
-        DUCKDB_GRAPHAR_LOG_WARN("FINAL PLAN\n" + tree);
-        DUCKDB_GRAPHAR_LOG_WARN(plan->ToString());
-        LoggingWalk(*plan);
     }
 }
 
-GraphArOptimizerExtension::GraphArOptimizerExtension() {
-    DUCKDB_GRAPHAR_LOG_TRACE("GraphArOptimizerExtension");
+}  // namespace
 
-    optimize_function = GraphArOptimize;
-    pre_optimize_function = GraphArPreOptimize;
-}
+GraphArOptimizerExtension::GraphArOptimizerExtension() { optimize_function = GraphArOptimize; }
 
 }  // namespace duckdb

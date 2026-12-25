@@ -54,7 +54,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-14]
+        os: [ubuntu-22.04, macos-15]
 
     steps:
       - name: Checkout Repository
@@ -73,11 +73,10 @@ jobs:
             libzstd-dev libsnappy-dev ccache python3-pip
 
       - name: Install System Dependencies (macOS)
-        if: matrix.os == 'macos-14'
+        if: runner.os == 'macOS'
         run: brew install ccache
-
       - name: Set up specific CMake version (macOS)
-        if: matrix.os == 'macos-14'
+        if: runner.os == 'macOS'
         uses: jwlawson/actions-setup-cmake@v2
         with:
           cmake-version: '3.28.3'
@@ -88,32 +87,24 @@ jobs:
           echo "CCACHE_DIR=${{ runner.workspace }}/.ccache" >> $GITHUB_ENV
           if [ "${{ matrix.os }}" = "ubuntu-22.04" ]; then
             echo "/usr/lib/ccache" >> $GITHUB_PATH
-          elif [ "${{ matrix.os }}" = "macos-14" ]; then
-            echo "/usr/local/opt/ccache/libexec" >> $GITHUB_PATH
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            echo "$(brew --prefix ccache)/libexec" >> $GITHUB_PATH
           fi
 
       - name: Cache ccache
         uses: actions/cache@v5
         with:
           path: ${{ runner.workspace }}/.ccache
-          key: ${{ runner.os }}-ccache-${{ hashFiles('Makefile', 'CMakeLists.txt', 'extension_config.cmake') }}
+          key: ${{ matrix.os }}-ccache-${{ hashFiles('Makefile', 'CMakeLists.txt', 'extension_config.cmake') }}
           restore-keys: |
-            ${{ runner.os }}-ccache
+            ${{ matrix.os }}-ccache-
 
       - name: Cache Arrow and GraphAr
-        id: cache-third-party
         uses: actions/cache@v5
         with:
           path: |
             third_party/
-          key: ${{ runner.os }}-third-party-${{ hashFiles('Makefile') }}
-          restore-keys: |
-            ${{ runner.os }}-third-party
-
-      - name: Skip Arrow/GraphAr build if cached
-        if: steps.cache-third-party.outputs.cache-hit == 'true'
-        run: |
-          echo "Arrow and GraphAr restored from cache"
+          key: ${{ matrix.os }}-third-party-${{ hashFiles('Makefile') }}
 
       - name: Build
         run: |
@@ -121,13 +112,13 @@ jobs:
 
       - name: Verify DuckDB build version
         run: |
-          VERSION=$(build/release/duckdb --version)
-          echo "DuckDB version: $VERSION"
-          if echo "$VERSION" | grep -q 'v0\.0\.1'; then
-            echo "::warning::DuckDB build reports v0.0.1 (shallow clone or git describe failed). Expected a real version like v1.5.5. Manually verify this is intended."
-          else
-            echo "DuckDB version looks correct (not v0.0.1)."
-          fi
+          make verify-duckdb-binary
+
+      - name: Run standalone tests
+        timeout-minutes: 5
+        run: |
+          ./build/release/extension/duckdb_graphar/test/cpp/graphar_adjacency_ranges_test
+          ./build/release/extension/duckdb_graphar/test/cpp/graphar_hop_frontier_test
 
       - name: Install GraphAr CLI and Generate Data
         if: matrix.os == 'ubuntu-22.04'
@@ -135,11 +126,6 @@ jobs:
           pip3 install --upgrade pip
           ./scripts/install-cli.sh || exit 1
           ./scripts/generate-graphar-data.sh || exit 1
-
-      - name: Run tests
-        if: matrix.os == 'ubuntu-22.04'
-        run: |
-          make test
 
       - name: Prepare Artifacts for Upload
         run: |
@@ -155,3 +141,8 @@ jobs:
           path: upload-artifacts
           if-no-files-found: error
 
+      - name: Run tests
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          make test-sql-release
+          make test-unit-release

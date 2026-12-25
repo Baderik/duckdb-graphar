@@ -32,6 +32,18 @@ ARROW_CLONED = $(ARROW_DIR)/.cloned
 ARROW_BUILT = $(ARROW_DIR)/.built
 ARROW_INSTALLED = $(ARROW_DIR)/.installed
 
+AWS_SDK_VERSION ?= 1.11.935
+AWS_SDK_REP = https://github.com/aws/aws-sdk-cpp.git
+AWS_SDK_DIR = $(THIRD_PARTY_DIR)/aws-sdk-cpp
+AWS_SDK_SRC_DIR = $(AWS_SDK_DIR)/src
+AWS_CRT_SRC_DIR = $(AWS_SDK_SRC_DIR)/crt/aws-crt-cpp
+AWS_CRT_DEPS_DIR = $(AWS_CRT_SRC_DIR)/crt
+AWS_SDK_CLONED = $(AWS_SDK_DIR)/.cloned-$(AWS_SDK_VERSION)
+
+ifeq ($(shell uname -s),Darwin)
+AWS_SDK_CMAKE_FLAGS = -DUSE_S2N=OFF
+endif
+
 GRAPHAR_REP=https://github.com/lithium-tech/incubator-graphar.git
 GRAPHAR_COMMIT=8a4c3c9633b5e130812c5cb79171beebdcc4ad42
 GRAPHAR_DIR=$(THIRD_PARTY_DIR)/graphar
@@ -41,6 +53,10 @@ GRAPHAR_BUILD_DIR=$(GRAPHAR_SRC_DIR)/cpp/build
 GRAPHAR_CLONED = $(GRAPHAR_DIR)/.cloned
 GRAPHAR_BUILT = $(GRAPHAR_DIR)/.built
 GRAPHAR_INSTALLED = $(GRAPHAR_DIR)/.installed
+
+# Builds must use the official release checkout.
+override DUCKDB_RELEASE_TAG := v2.0.1
+override DUCKDB_RELEASE_COMMIT := 8d78114e90a53823803660bf821f6073ac87da8c
 
 ARROW_ROOT=$(ARROW_INSTALL_DIR)
 GRAPHAR_ROOT=$(GRAPHAR_INSTALL_DIR)
@@ -133,7 +149,17 @@ $(ARROW_CLONED):
 	git clone --branch apache-arrow-$(ARROW_VERSION) ${ARROW_REP} $(ARROW_SRC_DIR)
 	@touch $(ARROW_CLONED)
 
-$(ARROW_BUILT): $(ARROW_CLONED) $(BOOST_INSTALLED)
+$(AWS_SDK_CLONED):
+	@echo "Fetch AWS SDK source $(AWS_SDK_VERSION) for Arrow FetchContent"
+	mkdir -p $(AWS_SDK_DIR)
+	rm -rf $(AWS_SDK_SRC_DIR)
+	git clone --depth 1 --branch $(AWS_SDK_VERSION) \
+		--recurse-submodules --shallow-submodules \
+		$(AWS_SDK_REP) $(AWS_SDK_SRC_DIR)
+	rm -f $(AWS_SDK_DIR)/.cloned-*
+	touch $(AWS_SDK_CLONED)
+
+$(ARROW_BUILT): $(ARROW_CLONED) $(BOOST_INSTALLED) $(AWS_SDK_CLONED)
 	@echo "Build Apache Arrow"
 	rm -rf $(ARROW_BUILD_DIR)
 	mkdir -p $(ARROW_BUILD_DIR)
@@ -166,6 +192,22 @@ $(ARROW_BUILT): $(ARROW_CLONED) $(BOOST_INSTALLED)
 		-DARROW_GANDIVA=OFF \
 		-DARROW_TESTING=OFF \
 		-DCMAKE_INSTALL_PREFIX=$(ARROW_INSTALL_DIR) \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-C-COMMON=$(AWS_CRT_DEPS_DIR)/aws-c-common \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-LC=$(AWS_CRT_DEPS_DIR)/aws-lc \
+		-DFETCHCONTENT_SOURCE_DIR_S2N-TLS=$(AWS_CRT_DEPS_DIR)/s2n \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-CHECKSUMS=$(AWS_CRT_DEPS_DIR)/aws-checksums \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-C-CAL=$(AWS_CRT_DEPS_DIR)/aws-c-cal \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-C-IO=$(AWS_CRT_DEPS_DIR)/aws-c-io \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-C-EVENT-STREAM=$(AWS_CRT_DEPS_DIR)/aws-c-event-stream \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-C-SDKUTILS=$(AWS_CRT_DEPS_DIR)/aws-c-sdkutils \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-C-COMPRESSION=$(AWS_CRT_DEPS_DIR)/aws-c-compression \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-C-HTTP=$(AWS_CRT_DEPS_DIR)/aws-c-http \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-C-MQTT=$(AWS_CRT_DEPS_DIR)/aws-c-mqtt \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-C-AUTH=$(AWS_CRT_DEPS_DIR)/aws-c-auth \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-C-S3=$(AWS_CRT_DEPS_DIR)/aws-c-s3 \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-CRT-CPP=$(AWS_CRT_SRC_DIR) \
+		-DFETCHCONTENT_SOURCE_DIR_AWS-SDK-CPP=$(AWS_SDK_SRC_DIR) \
+		$(AWS_SDK_CMAKE_FLAGS) \
 		-DARROW_DEPENDENCY_SOURCE=BUNDLED \
 		-DARROW_DEPENDENCY_USE_SHARED=OFF \
 		-G Ninja
@@ -274,20 +316,33 @@ $(THIRD_PARTY_CMAKE): $(BOOST_INSTALLED) $(ARROW_INSTALLED) $(GRAPHAR_INSTALLED)
 
 configure_ci: $(THIRD_PARTY_CMAKE)
 
-# Override extension-ci-tools' release/debug. We configure only once (guarded
-# by the CMakeCache) to avoid a forced full recompile, but always re-run cmake
-# on an existing build so CMake performs an incremental configure and refreshes
-# the ever-changing EXTENSION_GIT_COMMIT_HASH / EXTENSION_BUILD_TIMESTAMP when
-# new sources are picked up.
-.PHONY: release debug
-release: $(THIRD_PARTY_CMAKE) $(EXTENSION_CONFIG_STEP)
+# Initial configuration uses the extension and build flags. Subsequent builds
+# refresh CMake metadata while preserving the existing build configuration.
+.PHONY: release debug verify-duckdb-release verify-duckdb-binary
+verify-duckdb-release:
+	@root=$$(git -C "$(DUCKDB_SRCDIR)" rev-parse --show-toplevel 2>/dev/null) && \
+	 test "$$root" = "$$(cd "$(DUCKDB_SRCDIR)" && pwd -P)" || \
+	 { echo "DuckDB release verification requires its Git checkout with Git metadata; initialize the DuckDB submodule (source tarballs are not supported)" >&2; exit 1; }; \
+	 head=$$(git -C "$(DUCKDB_SRCDIR)" rev-parse --verify HEAD) && \
+	 test "$$head" = "$(DUCKDB_RELEASE_COMMIT)" && \
+	 dirty=$$(git -C "$(DUCKDB_SRCDIR)" status --porcelain --untracked-files=no) && \
+	 test -z "$$dirty" || \
+	 { echo "DuckDB must be a clean checkout of $(DUCKDB_RELEASE_TAG); initialize the submodule at $(DUCKDB_RELEASE_COMMIT)" >&2; exit 1; }
+
+verify-duckdb-binary:
+	@version=$$(build/release/duckdb --version) && \
+	 printf '%s\n' "DuckDB version: $$version" && \
+	 { set -- $$version; test "$${1:-}" = "$(DUCKDB_RELEASE_TAG)"; } || \
+	 { echo "Expected DuckDB $(DUCKDB_RELEASE_TAG)" >&2; exit 1; }
+
+release: verify-duckdb-release $(THIRD_PARTY_CMAKE) $(EXTENSION_CONFIG_STEP)
 	mkdir -p build/release
-	@test -f build/release/CMakeCache.txt || cmake $(GENERATOR) $(BUILD_FLAGS) $(EXT_RELEASE_FLAGS) $(VCPKG_MANIFEST_FLAGS) -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20 -S $(DUCKDB_SRCDIR) -B build/release
-	cmake -S $(DUCKDB_SRCDIR) -B build/release -DCMAKE_CXX_STANDARD=20
+	@if test ! -f build/release/CMakeCache.txt; then cmake $(GENERATOR) $(BUILD_FLAGS) $(EXT_RELEASE_FLAGS) $(VCPKG_MANIFEST_FLAGS) -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20 -DOVERRIDE_GIT_DESCRIBE="$(DUCKDB_RELEASE_TAG)" -S $(DUCKDB_SRCDIR) -B build/release; \
+	else cmake -S $(DUCKDB_SRCDIR) -B build/release -DCMAKE_CXX_STANDARD=20 -DOVERRIDE_GIT_DESCRIBE="$(DUCKDB_RELEASE_TAG)"; fi
 	cmake --build build/release --config Release
 
-debug: $(THIRD_PARTY_CMAKE) $(EXTENSION_CONFIG_STEP)
+debug: verify-duckdb-release $(THIRD_PARTY_CMAKE) $(EXTENSION_CONFIG_STEP)
 	mkdir -p build/debug
-	@test -f build/debug/CMakeCache.txt || cmake $(GENERATOR) $(BUILD_FLAGS) $(EXT_DEBUG_FLAGS) $(VCPKG_MANIFEST_FLAGS) -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_STANDARD=20 -S $(DUCKDB_SRCDIR) -B build/debug
-	cmake -S $(DUCKDB_SRCDIR) -B build/debug -DCMAKE_CXX_STANDARD=20
+	@if test ! -f build/debug/CMakeCache.txt; then cmake $(GENERATOR) $(BUILD_FLAGS) $(EXT_DEBUG_FLAGS) $(VCPKG_MANIFEST_FLAGS) -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_STANDARD=20 -DOVERRIDE_GIT_DESCRIBE="$(DUCKDB_RELEASE_TAG)" -S $(DUCKDB_SRCDIR) -B build/debug; \
+	else cmake -S $(DUCKDB_SRCDIR) -B build/debug -DCMAKE_CXX_STANDARD=20 -DOVERRIDE_GIT_DESCRIBE="$(DUCKDB_RELEASE_TAG)"; fi
 	cmake --build build/debug --config Debug

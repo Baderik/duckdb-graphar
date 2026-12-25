@@ -1,0 +1,71 @@
+require duckdb_graphar
+
+require parquet
+
+
+statement ok
+ATTACH '{WORKING_DIRECTORY}/data/snap-musae-github/graphar/Git.graph.yaml' as g (type duckdb_graphar);
+
+statement ok
+SET explain_output = 'optimized_only';
+
+# disabled by default: the vertex scan stays
+query II
+EXPLAIN SELECT count(*) FROM g.Person_knows_Person e JOIN g.Person p ON e._graphArDstIndex = p._graphArVertexIndex;
+----
+logical_opt	<REGEX>:.*Join Type.*
+
+statement ok
+CREATE TABLE memory.main.expected AS
+SELECT count(*) c, sum(e._graphArSrcIndex) s, sum(e._graphArDstIndex) d, sum(a._graphArVertexIndex) a,
+       sum(b._graphArVertexIndex) b
+FROM g.Person a JOIN g.Person_knows_Person e ON a._graphArVertexIndex = e._graphArSrcIndex
+JOIN g.Person b ON e._graphArDstIndex = b._graphArVertexIndex;
+
+statement ok
+SET graphar_use_optimize = true;
+
+# both vertex joins go, and the index columns are taken from the endpoints
+query II
+EXPLAIN SELECT count(*), sum(a._graphArVertexIndex), sum(b._graphArVertexIndex)
+FROM g.Person a JOIN g.Person_knows_Person e ON a._graphArVertexIndex = e._graphArSrcIndex
+JOIN g.Person b ON e._graphArDstIndex = b._graphArVertexIndex;
+----
+logical_opt	<!REGEX>:.*Join Type.*
+
+query I
+SELECT count(*) FROM (
+    SELECT count(*) c, sum(e._graphArSrcIndex) s, sum(e._graphArDstIndex) d, sum(a._graphArVertexIndex) a,
+           sum(b._graphArVertexIndex) b
+    FROM g.Person a JOIN g.Person_knows_Person e ON a._graphArVertexIndex = e._graphArSrcIndex
+    JOIN g.Person b ON e._graphArDstIndex = b._graphArVertexIndex
+    EXCEPT SELECT * FROM memory.main.expected
+);
+----
+0
+
+# a filter on the vertex table keeps the join
+query II
+EXPLAIN SELECT count(*) FROM g.Person_knows_Person e JOIN g.Person p ON e._graphArDstIndex = p._graphArVertexIndex
+WHERE p._graphArVertexIndex < 100;
+----
+logical_opt	<REGEX>:.*Join Type.*
+
+# as does reading a property of the vertex
+query II
+EXPLAIN SELECT max(p.id) FROM g.Person_knows_Person e JOIN g.Person p ON e._graphArDstIndex = p._graphArVertexIndex;
+----
+logical_opt	<REGEX>:.*Join Type.*
+
+# an outer join keeps rows of vertices without edges
+query II
+EXPLAIN SELECT count(*) FROM g.Person p LEFT JOIN g.Person_knows_Person e ON e._graphArDstIndex = p._graphArVertexIndex;
+----
+logical_opt	<REGEX>:.*Join Type.*
+
+# a join on anything but the endpoint itself is not implied by the edge table
+query II
+EXPLAIN SELECT count(*) FROM g.Person_knows_Person e JOIN g.Person p
+ON e._graphArDstIndex + 1 = p._graphArVertexIndex;
+----
+logical_opt	<REGEX>:.*Join Type.*
